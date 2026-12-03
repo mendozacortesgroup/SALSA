@@ -7,7 +7,8 @@
 #
 # Appends a marked block to ~/.bashrc. Re-running replaces that block rather
 # than adding a duplicate, so it is safe to run as often as you like. Set
-# RC_FILE to write somewhere other than ~/.bashrc.
+# RC_FILE to write somewhere other than ~/.bashrc. A symlinked rc file stays a
+# symlink: the file it points to is rewritten in place.
 
 set -euo pipefail
 
@@ -19,7 +20,7 @@ PRINT_ONLY=0
 for arg in "$@"; do
     case "$arg" in
         --print) PRINT_ONLY=1 ;;
-        -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
+        -h|--help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
         -*)
             echo "ERROR: unknown option '$arg'." >&2
             echo "  usage: $0 [--print] [/path/to/vasp/potentials]" >&2
@@ -51,11 +52,19 @@ if [[ -n "$VASP_POT" ]]; then
     fi
 fi
 
+# Single-quote values for the shell that will source the rc file, so that a
+# path containing $, `, " or \ is stored literally ('\'' closes the quote,
+# adds a literal ', and reopens it).
+shell_quote() {
+    local q="'\\''"
+    printf "'%s'" "${1//\'/$q}"
+}
+
 BLOCK="# >>> SALSA environment >>>
-export SALSA_DIR=\"$SALSA_ROOT\""
+export SALSA_DIR=$(shell_quote "$SALSA_ROOT")"
 if [[ -n "$VASP_POT" ]]; then
     BLOCK="$BLOCK
-export VASP_PP_PATH=\"$VASP_POT\""
+export VASP_PP_PATH=$(shell_quote "$VASP_POT")"
 fi
 BLOCK="$BLOCK
 # <<< SALSA environment <<<"
@@ -65,23 +74,29 @@ if [[ $PRINT_ONLY -eq 1 ]]; then
     exit 0
 fi
 
-# Remove any previous SALSA block, then append the current one.
+# Remove any previous SALSA block, then append the current one. The new
+# content is built in a temporary file and written back through the existing
+# path with cat, which keeps a symlinked rc file a symlink and keeps the
+# target's inode and permissions (sed -i would replace either with a new file).
+TMP="$(mktemp)"
+trap 'rm -f "$TMP"' EXIT
 if grep -q '^# >>> SALSA environment >>>' "$RC" 2>/dev/null; then
-    sed -i '/^# >>> SALSA environment >>>$/,/^# <<< SALSA environment <<<$/d' "$RC"
+    sed '/^# >>> SALSA environment >>>$/,/^# <<< SALSA environment <<<$/d' "$RC" > "$TMP"
     echo "Replaced the existing SALSA block in $RC"
 else
+    [[ -e "$RC" ]] && cat "$RC" > "$TMP"
     echo "Adding a SALSA block to $RC"
 fi
 
 # Deleting the block leaves behind the blank line that separated it, so without
 # this every run would add one more. Command substitution strips all trailing
-# newlines; writing through cat keeps the file's inode and permissions.
-if [[ -s "$RC" ]]; then
-    printf '%s\n' "$(cat "$RC")" > "$RC.salsa.tmp"
-    cat "$RC.salsa.tmp" > "$RC"
-    rm -f "$RC.salsa.tmp"
+# newlines.
+if [[ -s "$TMP" ]]; then
+    printf '%s\n' "$(cat "$TMP")" > "$TMP.trim"
+    mv "$TMP.trim" "$TMP"
 fi
-printf '\n%s\n' "$BLOCK" >> "$RC"
+printf '\n%s\n' "$BLOCK" >> "$TMP"
+cat "$TMP" > "$RC"
 
 echo
 echo "  SALSA_DIR     = $SALSA_ROOT"
