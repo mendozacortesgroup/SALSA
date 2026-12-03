@@ -314,6 +314,10 @@ class Context:
         self.crystal_status_script = Path(os.environ.get("SALSA_CRYSTAL_STATUS_SCRIPT")
                                           or self.salsa_dir / CRYSTAL_STATUS_SCRIPT)
         self.scheduler = scheduler or Scheduler()
+        self.potcars_reported = False  # run() already printed which POTCARs are missing
+
+    def missing_potcars(self, elements):
+        return sorted(el for el in set(elements) if not (self.potcar_dir / "POTCAR_{}".format(el)).is_file())
 
     def child_env(self):
         """Environment for helper scripts: they find SALSA and use this Python."""
@@ -572,11 +576,14 @@ class InventoryRow:
     def get(self, name, default=None):
         return getattr(self, name, default)
 
-    def fail(self, message, status=None):
+    def fail(self, message, status=None, quiet=False):
+        """Record why this row cannot go on; ``quiet`` when the reason was
+        already printed once for all rows (the summary still lists the row)."""
         self.problem = message
         if status is not None:
             self.status = status
-        print("{}: {}".format(self.get("calculation_name") or self.get("compound_name"), message))
+        if not quiet:
+            print("{}: {}".format(self.get("calculation_name") or self.get("compound_name"), message))
 
     # ---- dispatch --------------------------------------------------------- #
     def generate_new_id(self, ID_list):
@@ -584,8 +591,6 @@ class InventoryRow:
         while self.compound_ID in list(ID_list) + [""]:
             self.compound_ID = generate_unique_id()
         ID_list.append(self.compound_ID)
-        print("Assigned compound ID {} to {} at {}".format(self.compound_ID, self.compound_name,
-                                                          get_time()))
 
     def propagate(self, ID_list):
         if not self.get("compound_name"):
@@ -630,12 +635,16 @@ class InventoryRow:
             self.fail("composition_dictionary '{}' is invalid: {}".format(dict_to_str(composition), problem),
                       status="Stalled because composition invalid")
             return False
-        missing = [el for el in composition if not (self.ctx.potcar_dir / "POTCAR_{}".format(el)).is_file()]
+        missing = [el for el in composition if el in self.ctx.missing_potcars(composition)]
         if missing:
             self.USPEX_status = "Stalled"
-            self.fail("cannot begin USPEX calculation: no POTCAR_{} in {} (see 3. USPEX_setup/POTCARs/"
-                      "README.md or set SALSA_POTCAR_DIR)".format(
-                          ", POTCAR_".join(missing), self.ctx.potcar_dir),
+            if self.ctx.potcars_reported:
+                message = "waiting for POTCAR files (see the message above)"
+            else:
+                message = "cannot begin USPEX calculation: no POTCAR_{} in {} (see 3. USPEX_setup/" \
+                          "POTCARs/README.md or set SALSA_POTCAR_DIR)".format(
+                              ", POTCAR_".join(missing), self.ctx.potcar_dir)
+            self.fail(message, quiet=self.ctx.potcars_reported,
                       status="Stalled because POTCAR missing ({})".format(" ".join(missing)))
             self.USPEX_status_update_timestamp = get_time()
             return False
@@ -1057,6 +1066,45 @@ def reset_crystal_state(df, idx, scheduler):
            "structure{}".format(name, moved)
 
 
+def report_missing_potcars(df, rows, ctx):
+    """Print one message naming every POTCAR the new rows need but that does
+    not exist (instead of one message per row). Returns the missing elements."""
+    needed = {}
+    for idx in rows:
+        if not starts_new_uspex(df.loc[idx]):
+            continue
+        try:
+            composition = str_to_dict(df.at[idx, "composition_dictionary"])
+        except ValueError:
+            continue
+        if not composition or composition_problem(composition):
+            continue
+        for el in composition:
+            needed.setdefault(el, 0)
+            needed[el] += 1
+    missing = ctx.missing_potcars(needed)
+    if missing:
+        n_rows = sum(1 for idx in rows if starts_new_uspex(df.loc[idx])
+                     and set(missing) & set(_elements_of(df.at[idx, "composition_dictionary"])))
+        print("POTCAR files are missing for {} element(s): {}.\n"
+              "  Looked in {} (set SALSA_POTCAR_DIR to use another folder).\n"
+              "  {} new candidate row(s) need them and will wait (status \"Stalled because POTCAR "
+              "missing\").\n"
+              "  Create them from your licensed VASP potentials with\n"
+              "    \"3. USPEX_setup/USPEX_scripts/compile_POTCARs_locally.sh\" /path/to/potpaw_PBE\n"
+              "  (see 3. USPEX_setup/POTCARs/README.md), then run propagate.py again.".format(
+                  len(missing), " ".join(missing), ctx.potcar_dir, n_rows))
+        ctx.potcars_reported = True
+    return missing
+
+
+def _elements_of(composition_text):
+    try:
+        return list(str_to_dict(composition_text))
+    except ValueError:
+        return []
+
+
 def starts_new_uspex(series):
     """True if processing this row would set up and submit a new USPEX search
     (the same decision InventoryRow.propagate makes)."""
@@ -1210,6 +1258,7 @@ def run(args):
         print("ERROR: {}".format(exc), file=sys.stderr)
         return EXIT_USAGE
 
+    report_missing_potcars(df, rows_to_run, ctx)
     extant_ids = [i for i in df["compound_ID"].tolist() if i]
     problems = []
     started, deferred = 0, 0
@@ -1255,8 +1304,15 @@ def run(args):
         if args.dry_run else ""))
     if problems:
         print("{} row(s) need attention:".format(len(problems)))
+        by_message = {}
         for name, message in problems:
-            print("  {}: {}".format(name, message))
+            by_message.setdefault(message, []).append(name)
+        for message, names in by_message.items():
+            if len(names) <= 3:
+                for name in names:
+                    print("  {}: {}".format(name, message))
+            else:
+                print("  {} rows ({}, ...): {}".format(len(names), ", ".join(names[:3]), message))
         return EXIT_FAILED
     return EXIT_OK
 

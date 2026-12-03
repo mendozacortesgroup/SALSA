@@ -675,3 +675,23 @@ def test_rows_and_champions_only_select_rows(tmp_path):
     assert env.inventory()["status"].iloc[2] == "USPEX(Submitted)"
     assert env.inventory()["status"].iloc[0] == ""
     assert env.run("--rows", "nosuch").returncode == propagate.EXIT_USAGE
+
+
+def test_missing_potcars_are_reported_once(tmp_path):
+    env = Env(tmp_path, elements=())
+    env.write_inventory(many_rows(30))
+    result = env.run("--dry-run")
+    assert result.returncode == propagate.EXIT_FAILED
+    out = result.stdout
+    assert out.count("compile_POTCARs_locally.sh") == 1
+    assert "POTCAR files are missing for 2 element(s): Ag Br." in out
+    assert "30 new candidate row(s) need them" in out
+    assert sum("POTCAR" in line for line in out.splitlines()) <= 6, out
+    assert len(out.splitlines()) < 20, out
+    inv = env.inventory()
+    assert set(inv["status"]) == {"Stalled because POTCAR missing (Ag Br)"}
+    # once the POTCARs exist the rows are picked up
+    for el in ("Ag", "Br"):
+        (env.potcars / "POTCAR_{}".format(el)).write_text("fake\n")
+    assert env.run("--limit", "all").returncode == 0
+    assert len(env.sbatch_calls()) == 30
