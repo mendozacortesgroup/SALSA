@@ -15,6 +15,7 @@ before all questions were answered.
 """
 
 import argparse
+import csv
 import os
 import re
 import shutil
@@ -40,6 +41,10 @@ PROJECT_SUBDIRS = [
     os.path.join("USPEX", "inputs"),
     os.path.join("CRYSTAL", "inputs"),
 ]
+
+# propagate.py starts at most this many new USPEX searches per run unless told
+# otherwise; the manager asks before passing a larger number.
+DEFAULT_NEW_SEARCH_LIMIT = 20
 
 STEP_TIMEOUT_S = 3600
 PROPAGATE_TIMEOUT_S = 7200
@@ -661,10 +666,12 @@ class SALSAWorkflowManager:
             self.record("Stages 3-4 propagate.py", "failed", detail)
             return False
 
-        self.log_message(f"Running propagate.py -d {self.project_name}")
+        limit = self.choose_propagate_limit()
+        self.log_message(f"Running propagate.py -d {self.project_name} --limit {limit}")
         try:
             # propagate.py appends its own output to the project log
-            rc, output = self.run_command([sys.executable, propagate_script, '-d', self.project_name],
+            rc, output = self.run_command([sys.executable, propagate_script, '-d', self.project_name,
+                                           '--limit', limit],
                                           cwd=self.salsa_dir, timeout=PROPAGATE_TIMEOUT_S,
                                           log_output=False)
         except OSError as e:
@@ -687,6 +694,41 @@ class SALSAWorkflowManager:
         self.log_message("propagate.py exited with status 0")
         self.record("Stages 3-4 propagate.py", "ok")
         return True
+
+    def count_new_candidates(self):
+        """Rows of inventory.csv that would start a new USPEX search."""
+        path = os.path.join(self.project_dir, "inventory.csv")
+        try:
+            with open(path, newline="", encoding="utf-8-sig") as f:
+                rows = list(csv.DictReader(f))
+        except (OSError, csv.Error):
+            return 0
+        count = 0
+        for row in rows:
+            status = (row.get("status") or "").strip()
+            if (row.get("source") == "new_candidate_compound" and row.get("compound_name")
+                    and not row.get("USPEX_directory")
+                    and not status.startswith(("DONE", "CRYSTAL"))
+                    and (not status.startswith("Stalled") or status.startswith("Stalled because POTCAR"))):
+                count += 1
+        return count
+
+    def choose_propagate_limit(self):
+        """The --limit for propagate.py: the default, or the user's answer when
+        more candidates than that are waiting for a USPEX search."""
+        pending = self.count_new_candidates()
+        if pending <= DEFAULT_NEW_SEARCH_LIMIT:
+            return str(DEFAULT_NEW_SEARCH_LIMIT)
+        print(f"\n{pending} candidate rows have no USPEX search yet; each search is a "
+              "long-running cluster job.")
+        while True:
+            answer = self.ask("How many new USPEX searches should propagate.py start now? "
+                              f"(a number, or 'all') [{DEFAULT_NEW_SEARCH_LIMIT}]: ").strip().lower()
+            if answer == "":
+                return str(DEFAULT_NEW_SEARCH_LIMIT)
+            if answer == "all" or answer.isdigit():
+                return answer
+            print("Please enter a number or 'all'")
 
     @staticmethod
     def submission_report(output):

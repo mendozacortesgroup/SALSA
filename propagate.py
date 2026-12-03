@@ -5,11 +5,14 @@ Usage (from the SALSA directory, as SALSA_WorkFlow_Manager.py does):
 
     python propagate.py -d <project>            # $SALSA_DIR/Projects/<project>
     python propagate.py -d <project> --dry-run  # set up, submit nothing
+    python propagate.py -d <project> --limit 5  # start at most 5 new USPEX searches
+    python propagate.py -d <project> --rows <compound_ID>[,<compound_ID>...]
     python propagate.py -d <project> --reset-row <compound_ID>  # redo CRYSTAL for a row
 
 Each run reads <project>/inventory.csv, advances every row as far as it can
-without waiting for a job, and writes the state back to inventory.csv (after
-every row, so an interrupted run loses nothing). Run it again (by hand or from
+without waiting for a job (starting at most --limit new USPEX searches, 20 by
+default), and writes the state back to inventory.csv (after every row, so an
+interrupted run loses nothing). Run it again (by hand or from
 cron) to pick up finished jobs.
 
 Per row:
@@ -54,6 +57,10 @@ import pandas as pd
 TIMESTAMP_FORMAT = "%H:%M:%S %Y-%m-%d"
 
 EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_NOTHING_TO_DO = 0, 1, 2, 3
+
+# New USPEX searches started per run unless --limit says otherwise. Each one is
+# a long-running daemon job; a Stage 2 inventory has about 1000 rows.
+DEFAULT_NEW_SEARCH_LIMIT = 20
 
 USPEX_DEFAULT_INPUT = Path("3. USPEX_setup") / "DefaultUSPEXinput"
 CRYSTAL_DEFAULT_INPUT = Path("4. CRYSTAL_setup") / "DefaultCRYSTALinput"
@@ -1050,6 +1057,32 @@ def reset_crystal_state(df, idx, scheduler):
            "structure{}".format(name, moved)
 
 
+def starts_new_uspex(series):
+    """True if processing this row would set up and submit a new USPEX search
+    (the same decision InventoryRow.propagate makes)."""
+    status = str(series.get("status", ""))
+    if series.get("source") != "new_candidate_compound" or not series.get("compound_name"):
+        return False
+    if status == "DONE" or "CRYSTAL" in status:
+        return False
+    if "USPEX" in status and series.get("USPEX_directory"):
+        return False
+    return not (status.startswith("Stalled") and not status.startswith("Stalled because POTCAR"))
+
+
+def parse_limit(text):
+    """--limit value: a non-negative integer, or 'all' (None: no limit)."""
+    if str(text).strip().lower() in ("all", "none", "unlimited"):
+        return None
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("expected a number or 'all', got '{}'".format(text))
+    if value < 0:
+        raise argparse.ArgumentTypeError("must not be negative")
+    return value
+
+
 LOCK_NAME = ".propagate.lock"
 
 
@@ -1078,6 +1111,16 @@ def build_parser():
                         help="Project name (resolved as $SALSA_DIR/Projects/<name>) or a path")
     parser.add_argument("--dry-run", action="store_true",
                         help="Set everything up but submit nothing; print what would be submitted")
+    parser.add_argument("--limit", metavar="N", type=parse_limit, default=DEFAULT_NEW_SEARCH_LIMIT,
+                        help="Start at most N new USPEX searches in this run (default {}; 'all' "
+                             "for no limit, 0 to only advance rows already started). Rows over "
+                             "the limit are left for the next run".format(DEFAULT_NEW_SEARCH_LIMIT))
+    parser.add_argument("--rows", metavar="ID", action="append", default=[],
+                        help="Process only these rows, given by compound_ID, calculation_name or "
+                             "compound_name. Repeat or separate with commas")
+    parser.add_argument("--champions-only", action="store_true",
+                        help="Process only rows with a non-empty champion_compound column (mark the "
+                             "rows you want by putting any value there)")
     parser.add_argument("--reset-row", metavar="ID", action="append", default=[],
                         help="Clear the CRYSTAL state of the row with this compound_ID (or "
                              "calculation_name) and set CRYSTAL up again from its best USPEX "
@@ -1125,9 +1168,25 @@ def run(args):
             print("ERROR: --reset-row {}: {}".format(key, exc), file=sys.stderr)
             return EXIT_USAGE
         write_inventory(df, ctx.inventory_path)
+    selected = None
+    wanted = [k.strip() for value in args.rows for k in value.split(",") if k.strip()]
+    if wanted:
+        selected = set()
+        for key in wanted:
+            matches = [idx for idx in df.index if key in (df.at[idx, "compound_ID"],
+                       df.at[idx, "calculation_name"], df.at[idx, "compound_name"])]
+            if not matches:
+                print("ERROR: --rows {}: no row has this compound_ID, calculation_name or "
+                      "compound_name".format(key), file=sys.stderr)
+                return EXIT_USAGE
+            selected.update(matches)
     rows_to_run, skipped_examples = [], []
     for idx, series in df.iterrows():
         if is_blank_row(series):
+            continue
+        if selected is not None and idx not in selected:
+            continue
+        if args.champions_only and not str(series.get("champion_compound", "")).strip():
             continue
         if is_template_example_row(series) and not args.allow_example_rows:
             skipped_examples.append(series.get("compound_name"))
@@ -1137,6 +1196,9 @@ def run(args):
         print("Skipping {} example row(s) from the template inventory ({}); pass "
               "--allow-example-rows to run them.".format(len(skipped_examples),
                                                         ", ".join(skipped_examples)))
+    if not rows_to_run and (selected is not None or args.champions_only):
+        print("Nothing to do: no row of {} matches --rows / --champions-only.".format(ctx.inventory_path))
+        return EXIT_NOTHING_TO_DO
     if not rows_to_run:
         print("Nothing to do: {} has no candidate rows{}. Run stages 1-2 (or add rows) first."
               .format(ctx.inventory_path, " other than the template examples" if skipped_examples else ""))
@@ -1150,7 +1212,12 @@ def run(args):
 
     extant_ids = [i for i in df["compound_ID"].tolist() if i]
     problems = []
+    started, deferred = 0, 0
     for idx in rows_to_run:
+        new_search = starts_new_uspex(df.loc[idx])
+        if new_search and args.limit is not None and started >= args.limit:
+            deferred += 1
+            continue
         try:
             row = InventoryRow(df.loc[idx], ctx)
         except (ValueError, SyntaxError, TypeError) as exc:
@@ -1172,12 +1239,18 @@ def run(args):
                 df[key] = ""
             df.at[idx, key] = value
         write_inventory(df, ctx.inventory_path)
+        if new_search and row.get("USPEX_directory"):
+            started += 1
         if row.problem:
             problems.append((row.get("calculation_name") or row.get("compound_name"), row.problem))
 
     sched = ctx.scheduler
+    if deferred:
+        print("Started {} new USPEX search(es), the limit for this run; {} more candidate row(s) "
+              "wait for the next run (raise it with --limit N, or --limit all).".format(
+                  started, deferred))
     print("Processed {} row(s); submitted {} job(s){}.".format(
-        len(rows_to_run), len(sched.submitted),
+        len(rows_to_run) - deferred, len(sched.submitted),
         "; dry run, {} job(s) would have been submitted".format(len(sched.would_submit))
         if args.dry_run else ""))
     if problems:

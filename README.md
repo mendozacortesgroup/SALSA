@@ -224,8 +224,19 @@ python propagate.py -d my_project --dry-run   # set up everything, submit nothin
 python propagate.py -d my_project             # submit
 ```
 
-The manager runs `propagate.py -d <project>` when you answer `y` to the third
-question, and treats any non-zero exit status as a failure.
+Each run starts at most 20 new USPEX searches (each is a long-running daemon
+job; a Stage 2 inventory has about 1000 rows); the remaining candidates wait
+for later runs. Rows already started are always advanced.
+
+```sh
+python propagate.py -d my_project --limit 5          # at most 5 new searches (0: none, all: no cap)
+python propagate.py -d my_project --rows ID1,ID2     # only these rows (compound_ID, calculation_name or compound_name)
+python propagate.py -d my_project --champions-only   # only rows with a value in champion_compound
+```
+
+The manager runs `propagate.py -d <project> --limit 20` when you answer `y` to
+the third question; when more than 20 candidates have no USPEX search yet it
+first asks how many to start. It treats any non-zero exit status as a failure.
 
 A CRYSTAL step whose setup failed (no `.d12` input or job script in its
 folder) is set up again on the next run, as is a row whose CRYSTAL state is

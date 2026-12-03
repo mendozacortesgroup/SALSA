@@ -619,3 +619,59 @@ def test_reset_row_refuses_while_the_job_is_queued(tmp_path):
     assert result.returncode == propagate.EXIT_USAGE
     assert "still queued" in result.stderr
     assert row0(env)["status"] == "CRYSTAL(1_Submitted)"
+
+
+def many_rows(n):
+    return [dict(NEW_ROW, compound_name="Ag{}Br".format(i + 1),
+                 composition_dictionary="Ag:{}::Br:1".format(i + 1)) for i in range(n)]
+
+
+def test_new_searches_are_capped_by_default(tmp_path):
+    env = Env(tmp_path)
+    env.write_inventory(many_rows(25))
+    result = env.run()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert len(env.sbatch_calls()) == propagate.DEFAULT_NEW_SEARCH_LIMIT == 20
+    assert "5 more candidate row(s) wait for the next run" in result.stdout
+    inv = env.inventory()
+    assert (inv["status"] == "USPEX(Submitted)").sum() == 20
+    assert set(inv["status"].iloc[20:]) == {""} and set(inv["compound_ID"].iloc[20:]) == {""}
+    # the next run advances the 20 (all still queued) and starts the remaining 5
+    result = env.run()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert len(env.sbatch_calls()) == 25
+    assert "wait for the next run" not in result.stdout
+
+
+def test_limit_option(tmp_path):
+    env = Env(tmp_path)
+    env.write_inventory(many_rows(6))
+    assert env.run("--limit", "2").returncode == 0
+    assert len(env.sbatch_calls()) == 2
+    assert env.run("--limit", "0").returncode == 0
+    assert len(env.sbatch_calls()) == 2
+    assert env.run("--limit", "all").returncode == 0
+    assert len(env.sbatch_calls()) == 6
+    assert env.run("--limit", "-1").returncode == 2
+
+
+def test_dry_run_respects_the_limit(tmp_path):
+    env = Env(tmp_path)
+    env.write_inventory(many_rows(25))
+    result = env.run("--dry-run")
+    assert result.returncode == 0
+    assert result.stdout.count("[dry-run] would run") == 20
+
+
+def test_rows_and_champions_only_select_rows(tmp_path):
+    env = Env(tmp_path)
+    rows = many_rows(4)
+    rows[2]["champion_compound"] = "yes"
+    env.write_inventory(rows)
+    assert env.run("--rows", "Ag2Br,Ag4Br").returncode == 0
+    inv = env.inventory()
+    assert list(inv["status"]) == ["", "USPEX(Submitted)", "", "USPEX(Submitted)"]
+    assert env.run("--champions-only").returncode == 0
+    assert env.inventory()["status"].iloc[2] == "USPEX(Submitted)"
+    assert env.inventory()["status"].iloc[0] == ""
+    assert env.run("--rows", "nosuch").returncode == propagate.EXIT_USAGE

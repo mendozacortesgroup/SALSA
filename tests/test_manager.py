@@ -155,7 +155,7 @@ def test_noop_propagate_reports_nothing_submitted(tmp_path):
     salsa = make_salsa(tmp_path)
     r = run_manager(salsa, "demo\n1\nn\nn\ny\n")
     assert r.returncode == 0
-    assert (salsa / "propagate_ran").read_text() == "-d demo"
+    assert (salsa / "propagate_ran").read_text() == "-d demo --limit 20"
     assert "propagate.py did not report any job submissions" in r.stdout
     assert "No cluster jobs were submitted" not in r.stdout
 
@@ -243,3 +243,46 @@ def test_shipped_table_not_offered_when_stage1_runs(tmp_path):
     r = run_manager(salsa, "demo\n1\ny\ny\nn\n")
     assert r.returncode == 0
     assert "Substitution table for the approximation step" not in r.stdout
+
+
+# ------------------------------------------------------- submission limit
+def write_candidates(path, n):
+    header = (REPO / "data" / "template_inventory.csv").read_text(encoding="utf-8").strip()
+    cols = header.split(",")
+    lines = [header]
+    for i in range(n):
+        row = {c: "" for c in cols}
+        row.update(index=str(i), compound_name=f"Ag{i + 1}Br", source="new_candidate_compound",
+                   composition_dictionary=f"Ag:{i + 1}::Br:1")
+        lines.append(",".join(row[c] for c in cols))
+    path.write_text("\n".join(lines) + "\n")
+
+
+@pytest.mark.parametrize("answer, expected", [("5\n", "5"), ("\n", "20"), ("all\n", "all"),
+                                              ("x\n7\n", "7")])
+def test_manager_asks_before_starting_many_searches(tmp_path, answer, expected):
+    salsa = make_salsa(tmp_path)
+    assert run_manager(salsa, "demo\n1\nn\nn\nn\n").returncode == 0
+    write_candidates(project(salsa) / "inventory.csv", 25)
+    r = run_manager(salsa, "demo\n2\n1\n3\n" + answer)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "25 candidate rows have no USPEX search yet" in r.stdout
+    assert (salsa / "propagate_ran").read_text() == f"-d demo --limit {expected}"
+
+
+def test_manager_does_not_ask_for_a_few_candidates(tmp_path):
+    salsa = make_salsa(tmp_path)
+    assert run_manager(salsa, "demo\n1\nn\nn\nn\n").returncode == 0
+    write_candidates(project(salsa) / "inventory.csv", 3)
+    r = run_manager(salsa, "demo\n2\n1\n3\n")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (salsa / "propagate_ran").read_text() == "-d demo --limit 20"
+
+
+def test_no_answer_to_the_limit_question_runs_nothing(tmp_path):
+    salsa = make_salsa(tmp_path)
+    assert run_manager(salsa, "demo\n1\nn\nn\nn\n").returncode == 0
+    write_candidates(project(salsa) / "inventory.csv", 25)
+    r = run_manager(salsa, "demo\n2\n1\n3\n")
+    assert r.returncode == 2
+    assert not (salsa / "propagate_ran").exists()
