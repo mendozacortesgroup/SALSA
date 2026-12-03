@@ -1,6 +1,8 @@
 #!/bin/bash
 
 CRYSTALOutPattern="*.out"
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+status=0
 
 
 
@@ -32,20 +34,17 @@ print_help() {
 
 print_bandgap_information() {
 	MyCRYSTALOut="$1"
-	MaxSteps=$(grep "MAXIMUM ALLOWED NUMBER OF STEPS" $MyCRYSTALOut | tr -s ' ' | cut -f 7 -d " ")
-	CountOPTGEOM=$(grep OPTGEOM $MyCRYSTALOut -c )
-	GeometryOptimizationConverged=$(grep "OPT END - CONVERGED" $MyCRYSTALOut -c )
-	TotalEnergyCount=$(grep "TOTAL ENERGY"  $MyCRYSTALOut -c )
+	MaxSteps=$(grep "MAXIMUM ALLOWED NUMBER OF STEPS" "$MyCRYSTALOut" | tr -s ' ' | cut -f 7 -d " ")
+	CountOPTGEOM=$(grep -c OPTGEOM "$MyCRYSTALOut")
 	MaxPrintETOT=10
 
 	echo ""
 	echo "Checking on $MyCRYSTALOut"
 	
-	if [[ ! -z "$MaxSteps" && "$(echo 'BAD AND')" && "$MaxSteps" -gt 1 &&  "$CountOPTGEOM" -gt 0 ]]; then 
-		GeometryOptimization=true
+	if [[ -n "$MaxSteps" && "$MaxSteps" -gt 1 && "$CountOPTGEOM" -gt 0 ]]; then
 		echo "Alert: Geometry optimization detected. This file might not contain final bandgap so I will not print anything. "
 	else
-		python3 "${SALSA_DIR}/4. CRYSTAL_setup/CRYSTAL_Scripts/extract_CRYSTAL_bandgap.py" -f "$MyCRYSTALOut"
+		"${SALSA_PYTHON:-python3}" "$script_dir/extract_CRYSTAL_bandgap.py" -f "$MyCRYSTALOut" || status=1
 	fi
 
 }
@@ -53,7 +52,7 @@ print_bandgap_information() {
 # Only Functions above this line -------------------------------------------------------
 
 
-MyCRYSTALOutLocation="$1"
+MyCRYSTALOutLocation=""
 
 # parse single character flags
 # for more info see: stackoverflow.com/a/21128172/7839195
@@ -77,6 +76,10 @@ while getopts 'hf:r' flag; do
 	;;
   esac
 done
+shift $((OPTIND - 1))
+if [[ -z "$MyCRYSTALOutLocation" && -n "${1:-}" ]]; then
+	MyCRYSTALOutLocation="$1"
+fi
 
 
 
@@ -87,7 +90,7 @@ if [[ -f "$MyCRYSTALOutLocation" ]]; then
 else
 	# Parse commandline argument to determine directory
 	if [[ -d "$MyCRYSTALOutLocation" ]]; then
-		MyCRYSTALDir=$MyCRYSTALOutLocation
+		MyCRYSTALDir="$MyCRYSTALOutLocation"
 	else
 		# The following alert does not input if the file_location parameter was left blank
 		if [ ${#MyCRYSTALOutLocation} -ne 0 ]; then	    
@@ -97,11 +100,15 @@ else
 	fi
 	
 	# Collect the requested out files and check there is the correct number
-	if [ $recursive = true ]; then
-		MyCRYSTALOutList=($(  find $MyCRYSTALDir -name "$CRYSTALOutPattern"))
+	MyCRYSTALOutList=()
+	if [ "$recursive" = true ]; then
+		depth=()
 	else
-		MyCRYSTALOutList=($(  find $MyCRYSTALDir -maxdepth 1 -name "$CRYSTALOutPattern"  ))
+		depth=(-maxdepth 1)
 	fi
+	while IFS= read -r -d '' f; do
+		MyCRYSTALOutList+=( "$f" )
+	done < <(find "$MyCRYSTALDir" "${depth[@]}" -name "$CRYSTALOutPattern" -print0 | sort -z)
 	MyCRYSTALOutCount="${#MyCRYSTALOutList[@]}"
 	if [ "$MyCRYSTALOutCount" -eq 0 ]; then
 		echo -e "\nCould not find CRYSTAL output file.\n"
@@ -116,9 +123,10 @@ else
 
 fi
 
-for MyCRYSTALOut in ${MyCRYSTALOutList[@]}; do
+for MyCRYSTALOut in "${MyCRYSTALOutList[@]}"; do
 	print_bandgap_information "$MyCRYSTALOut"
 done
+exit "$status"
 
 
 

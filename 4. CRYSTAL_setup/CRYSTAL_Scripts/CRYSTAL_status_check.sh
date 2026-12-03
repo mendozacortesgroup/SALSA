@@ -5,10 +5,10 @@
 
 print_usage() {
 	echo ""
-	echo "Usage: USPEX_status_check [input_file(s)] [input_directory(s)]" 
-	echo "       USPEX_status_check -f in_file [-k DONE_kw] [-o out_extension] [-s submission_extension] [-i in_extension]"
-	echo "       USPEX_status_check -d directory_depth [-p parent_directory] [-k DONE_kw] [-o out_extension] [-s submission_extension] [-i in_extension]"
-	echo "       USPEX_status_check -h "
+	echo "Usage: CRYSTAL_status_check.sh [input_file(s)] [input_directory(s)]" 
+	echo "       CRYSTAL_status_check.sh -f in_file [-k DONE_kw] [-o out_extension] [-s submission_extension] [-i in_extension]"
+	echo "       CRYSTAL_status_check.sh -d directory_depth [-p parent_directory] [-k DONE_kw] [-o out_extension] [-s submission_extension] [-i in_extension]"
+	echo "       CRYSTAL_status_check.sh -h "
 	echo ""
 }
 
@@ -21,7 +21,7 @@ print_help() {
 	printf "$help_fmt" "input_list" "List of files and/or directories to check. If nothing given, look in '.' for files with input extension." 
 
 	echo "optional arguments:"
-	printf "$help_fmt" "-f in_file"  "Single input file tp check. If this flag is given, -d and -p flags are ignored."
+	printf "$help_fmt" "-f in_file"  "Single input file to check. If this flag is given, -d and -p flags are ignored."
 	printf "$help_fmt" "-d directory_depth"  "Directory depth at which to check all statuses."
 	printf "$help_fmt" "-p parent_directory" "Directory from which to search at some depth. Default is '.'."
 	printf "$help_fmt" "-k DONE_keyword"  "Keyword which, if found in an out file, indicates the status is DONE. Default is 'TOTAL CPU TIME'."
@@ -84,31 +84,36 @@ Max () {
 }
 
 TimeSinceModified () {
-	lastModificationSeconds=$(date -r $1 +%s)
+	lastModificationSeconds=$(date -r "$1" +%s)
 	currentSeconds=$(date +%s)
 	echo $((currentSeconds - lastModificationSeconds))
 }	
 
 
 CheckStatus () {
-	infile=$1
-	outfile="${infile/\.d[0-9]*/$out_extension}"
-	subfile="${infile/\.d[0-9]*/$submission_extension}"
-	calcname=$(basename $1)
+	infile="$1"
+	base="${infile%.d[0-9]*}"
+	outfile="${base}${out_extension}"
+	subfile="${base}${submission_extension}"
+	# propagate.py's instantiate_Step*.sh scripts name the job script
+	# submission.slurm; accept it when <name>.slurm does not exist.
+	if [[ ! -f "$subfile" && -f "$(dirname "$infile")/submission${submission_extension}" ]]; then
+		subfile="$(dirname "$infile")/submission${submission_extension}"
+	fi
 
-	if [[ ! -f $outfile ]]; then
-		if ! [ -f $infile ] || ! [ -f $subfile ]; then
+	if [[ ! -f "$outfile" ]]; then
+		if [[ ! -f "$infile" || ! -f "$subfile" ]]; then
 			status="Files_Missing"
 		else
 			status="Waiting"
 		fi
-	elif grep -q "$DONE_kw" $outfile; then
+	elif grep -q -- "$DONE_kw" "$outfile"; then
 		status="DONE"
 	else
 		timed_out_str="TIME LIMIT"
-		timesincemod=$(TimeSinceModified $outfile)
+		timesincemod=$(TimeSinceModified "$outfile")
 		haltedthresh=7200
-		if $( tail -n 1 $outfile | grep -q  "$timed_out_str"); then
+		if tail -n 1 "$outfile" | grep -q -- "$timed_out_str"; then
 			status="Timed_Out"
 		elif [[ $timesincemod -gt $haltedthresh ]]; then
 			status="Stalled"
@@ -116,50 +121,53 @@ CheckStatus () {
 			status="Running"
 		fi
 	fi
-	
-	echo $status		
+
+	echo "$status"
 }
 
 # -------------------------------------------------------------------------------------------------------------------
 # End of functions
 # -------------------------------------------------------------------------------------------------------------------
 
-if [ ! -z $in_file ]; then
+in_list=()
+if [[ -n "${in_file:-}" ]]; then
 	in_list=( "$in_file" )
-elif [ ! -z $directory_depth ]; then
-	if [ ! -z $parent_directory ]; then
-		cd $parent_directory
+elif [[ -n "${directory_depth:-}" ]]; then
+	if [[ -n "${parent_directory:-}" ]]; then
+		cd "$parent_directory" || exit 1
 	fi
-	in_list=( )
-	for calc_dir in $(find . -mindepth $directory_depth -maxdepth $directory_depth -type d ); do 
-		in_list=( ${in_list[@]} "$(ls $calc_dir/*${in_extension} 2>/dev/null )" )
-	done
+	while IFS= read -r -d '' f; do
+		in_list+=( "$f" )
+	done < <(find . -mindepth "$((directory_depth + 1))" -maxdepth "$((directory_depth + 1))" -type f -name "*${in_extension}" -print0 | sort -z)
 else
-	if [ "$1" == "" ]; then
-		in_list=( "$(ls *${in_extension}  2>/dev/null )" )
-	else
-		in_list=( )
-		for f in  "$@" ; do 
-			if [[ -d "$f" ]]; then
-				in_list=(${in_list[@]} "$(ls $f/*${in_extension} 2>/dev/null )" )
-			else
-				in_list=(${in_list[@]} "$f" )
-			fi
-		done
+	shift $((OPTIND - 1))
+	if [[ $# -eq 0 ]]; then
+		set -- .
 	fi
+	for f in "$@"; do
+		if [[ -d "$f" ]]; then
+			while IFS= read -r -d '' g; do
+				in_list+=( "$g" )
+			done < <(find "$f" -mindepth 1 -maxdepth 1 -type f -name "*${in_extension}" -print0 | sort -z)
+		else
+			in_list+=( "$f" )
+		fi
+	done
 fi
 
-max_in_length=$(( $(printf "%s\n" "${in_list[@]}" | wc -L )  + 2 ))
+if [[ ${#in_list[@]} -eq 0 ]]; then
+	echo "No *${in_extension} input files found." >&2
+	exit 1
+fi
+
+max_in_length=$(( $(printf "%s\n" "${in_list[@]}" | wc -L) + 2 ))
 printout_fmt=" %-${max_in_length}s%s\n"
 
-for f in ${in_list[@]}; do
-	
-	if [[ -f $f ]]; then
-		status=$( CheckStatus "$f")
+for f in "${in_list[@]}"; do
+	if [[ -f "$f" ]]; then
+		status=$(CheckStatus "$f")
 	else
 		status=Nonexistant
 	fi
-
-	printf $printout_fmt $f $status
-	
+	printf "$printout_fmt" "$f" "$status"
 done
