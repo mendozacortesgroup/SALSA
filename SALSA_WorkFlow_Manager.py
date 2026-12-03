@@ -1,29 +1,160 @@
 #!/usr/bin/env python3
 """
 SALSA Workflow Manager
-A comprehensive script to setup and run the complete SALSA computational materials workflow.
+
+Interactive entry point for the SALSA workflow. It creates a project under
+$SALSA_DIR/Projects/, then runs the steps you select:
+
+  Stage 1  1. Substitution/   ionic substitution table from ICSD compositions
+  Stage 2  2. Approximation/  interpolated candidate compounds -> inventory.csv
+  Stages 3-4  propagate.py    USPEX / CRYSTAL setup and Slurm submission
+
+Answers can be piped in, one per line. The exit status is 0 only if every
+selected step succeeded; it is 1 if a step failed and 2 if input ran out
+before all questions were answered.
 """
 
-import os
-import sys
-import subprocess
-import shutil
-import json
-import pandas as pd
-from datetime import datetime
 import argparse
-from pathlib import Path
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+from datetime import datetime
+
+REPO_DIR = os.path.dirname(os.path.abspath(__file__))
+
+SUBSTITUTION_SCRIPTS = [
+    "generate_substitutions_textual.py",
+    "icsd_parser.py",
+    "Semiconductors_Workflow.py",
+]
+APPROXIMATION_SCRIPTS = ["GenerateCandidateCompoundInventory.py"]
+
+# Every project has exactly this layout, whether it was created by this
+# script or by setup_project.sh (which calls create_project_layout below).
+PROJECT_SUBDIRS = [
+    "substitution_result",
+    "Approximation_result",
+    os.path.join("USPEX", "inputs"),
+    os.path.join("CRYSTAL", "inputs"),
+]
+
+STEP_TIMEOUT_S = 3600
+PROPAGATE_TIMEOUT_S = 7200
+SLURM_SUBMIT_PATTERN = re.compile(r"Submitted batch job \d+")
+
+EXIT_OK = 0
+EXIT_STEP_FAILED = 1
+EXIT_INPUT_CLOSED = 2
+EXIT_INTERRUPTED = 130
+EXIT_PROJECT_EXISTS = 2  # --new-project only; the status setup_project.sh has always used
+
+TIMESTAMP_FORMAT = "%H:%M:%S %Y-%m-%d"
+
+
+class InputClosed(Exception):
+    """Standard input ended before the manager got an answer."""
+
+
+def get_timestamp():
+    return datetime.now().strftime(TIMESTAMP_FORMAT)
+
+
+def resolve_salsa_dir():
+    """Return the SALSA checkout to use: $SALSA_DIR, else this script's directory."""
+    salsa_dir = os.getenv("SALSA_DIR")
+    if not salsa_dir:
+        salsa_dir = REPO_DIR
+        print(f"Note: SALSA_DIR is not set; using {salsa_dir}")
+    salsa_dir = os.path.abspath(salsa_dir)
+    template = os.path.join(salsa_dir, "data", "template_inventory.csv")
+    if not os.path.isfile(template):
+        raise SystemExit(f"Error: SALSA_DIR={salsa_dir} does not look like a SALSA checkout "
+                         f"({template} is missing).")
+    return salsa_dir
+
+
+def read_template_header(salsa_dir):
+    """Header line of data/template_inventory.csv (any data rows are ignored)."""
+    path = os.path.join(salsa_dir, "data", "template_inventory.csv")
+    with open(path, "r", encoding="utf-8-sig") as f:
+        header = f.readline().strip()
+    if not header:
+        raise ValueError(f"{path} has no header line")
+    return header + "\n"
+
+
+def create_project_layout(salsa_dir, project_dir, uspex_input_dir=None):
+    """Create (or complete) a project directory. Existing files are never overwritten.
+
+    Layout:
+        log                       project log (banner + timestamps)
+        inventory.csv             header only; Stage 2 replaces it with the candidates
+        template_inventory.csv    header only; defines the inventory columns
+        substitution_result/      Stage 1 outputs
+        Approximation_result/     Stage 2 outputs
+        USPEX/inputs/             USPEX template (copied from uspex_input_dir if given)
+        CRYSTAL/inputs/           CRYSTAL template
+    Returns the path of the log file.
+    """
+    project_name = os.path.basename(os.path.normpath(project_dir))
+    os.makedirs(project_dir, exist_ok=True)
+
+    log_file = os.path.join(project_dir, "log")
+    if not os.path.exists(log_file):
+        with open(log_file, "w") as f:
+            f.write(f"SALSA project log for {project_name}\n")
+            banner_file = os.path.join(salsa_dir, "banner.txt")
+            if os.path.exists(banner_file):
+                with open(banner_file, "r") as banner:
+                    f.write(banner.read())
+            f.write(f"Project set up at {get_timestamp()}\n")
+
+    header = read_template_header(salsa_dir)
+    for name in ("inventory.csv", "template_inventory.csv"):
+        path = os.path.join(project_dir, name)
+        if not os.path.exists(path):
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(header)
+
+    for sub in PROJECT_SUBDIRS:
+        os.makedirs(os.path.join(project_dir, sub), exist_ok=True)
+
+    if uspex_input_dir:
+        if not os.path.isdir(uspex_input_dir):
+            raise FileNotFoundError(f"USPEX input directory not found: {uspex_input_dir}")
+        shutil.copytree(uspex_input_dir, os.path.join(project_dir, "USPEX", "inputs"),
+                        dirs_exist_ok=True)
+        message = f"Copied USPEX input template from {os.path.abspath(uspex_input_dir)}"
+    else:
+        message = "Created empty USPEX and CRYSTAL input template directories"
+
+    with open(log_file, "a") as f:
+        f.write(f"[{get_timestamp()}] Project layout ready: inventory.csv, template_inventory.csv, "
+                f"{', '.join(PROJECT_SUBDIRS)}\n")
+        f.write(f"[{get_timestamp()}] {message}\n")
+    return log_file
+
+
+def find_shipped_substitution_tables(dataset_path):
+    """Precomputed substitution tables shipped inside a dataset directory."""
+    if not dataset_path or not os.path.isdir(dataset_path):
+        return []
+    return sorted(os.path.join(dataset_path, name) for name in os.listdir(dataset_path)
+                  if name.startswith("substitutions_textual") and name.endswith(".txt"))
+
 
 class SALSAWorkflowManager:
-    def __init__(self):
-        self.salsa_dir = os.getenv("SALSA_DIR")
-        if not self.salsa_dir:
-            raise EnvironmentError("SALSA_DIR environment variable not set")
+    def __init__(self, salsa_dir=None):
+        self.salsa_dir = salsa_dir or resolve_salsa_dir()
 
         self.project_name = ""
         self.project_dir = ""
         self.dataset_path = ""
         self.selected_dataset = ""
+        self.log_file = None
 
         # Directory paths
         self.substitution_dir = os.path.join(self.salsa_dir, "1. Substitution")
@@ -32,42 +163,103 @@ class SALSAWorkflowManager:
         self.crystal_setup_dir = os.path.join(self.salsa_dir, "4. CRYSTAL_setup")
         self.projects_dir = os.path.join(self.salsa_dir, "Projects")
         self.datasets_dir = os.path.join(self.salsa_dir, "original_datasets")
-        self.data_dir = os.path.join(self.salsa_dir, "data")  # Universal data directory
+        self.data_dir = os.path.join(self.salsa_dir, "data")
 
-        # Log setup
-        self.timestamp_format = "%H:%M:%S %Y-%m-%d"
-
-        # Initialize workflow flags
+        # Workflow flags
         self.run_substitution = False
         self.run_approximation = False
         self.run_propagate = False
         self.substitution_start_script = 0
+        self.substitutions_override = None
+        self._is_partial_overwrite = False
 
-    def get_timestamp(self):
-        return datetime.now().strftime(self.timestamp_format)
+        # (step label, status, detail); status is "ok", "failed" or "not run"
+        self.results = []
+        self.slurm_submissions_seen = 0
+
+    # ------------------------------------------------------------------ io
+    def ask(self, prompt):
+        """input() that turns end-of-input into InputClosed."""
+        try:
+            return input(prompt)
+        except EOFError:
+            print()
+            raise InputClosed(prompt.strip())
 
     def log_message(self, message, print_to_console=True):
         """Log message to project log file and optionally print to console"""
-        timestamp = self.get_timestamp()
-        log_entry = f"[{timestamp}] {message}"
-
+        log_entry = f"[{get_timestamp()}] {message}"
         if print_to_console:
             print(log_entry)
-
-        if hasattr(self, 'log_file') and self.log_file:
+        if self.log_file:
             with open(self.log_file, 'a') as f:
                 f.write(log_entry + "\n")
 
+    def record(self, step, status, detail=""):
+        self.results.append((step, status, detail))
+        self.log_message(f"{step}: {status}" + (f" ({detail})" if detail else ""), print_to_console=False)
+
+    def run_command(self, cmd, cwd, timeout):
+        """Run cmd, echoing its combined output to the console and the project log.
+
+        Returns (returncode, output); returncode is None if the command timed out.
+        """
+        env = os.environ.copy()
+        env["SALSA_DIR"] = self.salsa_dir
+        env["PYTHONUNBUFFERED"] = "1"
+        env.setdefault("MPLBACKEND", "Agg")
+        proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, bufsize=1)
+        timed_out = threading.Event()
+
+        def _kill():
+            timed_out.set()
+            proc.kill()
+
+        timer = threading.Timer(timeout, _kill)
+        timer.start()
+        lines = []
+        log = open(self.log_file, "a") if self.log_file else None
+        try:
+            for line in proc.stdout:
+                sys.stdout.write(line)
+                lines.append(line)
+                if log:
+                    log.write(line)
+            proc.wait()
+        finally:
+            timer.cancel()
+            if log:
+                log.close()
+        return (None if timed_out.is_set() else proc.returncode), "".join(lines)
+
+    def run_script(self, script_path, args, timeout=STEP_TIMEOUT_S):
+        """Run one Python stage script. Returns (ok, detail, output)."""
+        name = os.path.basename(script_path)
+        if not os.path.isfile(script_path):
+            return False, f"{name} not found at {script_path}", ""
+        self.log_message(f"Running {name}")
+        try:
+            rc, output = self.run_command([sys.executable, script_path, *args],
+                                          cwd=self.project_dir, timeout=timeout)
+        except OSError as e:
+            return False, f"could not start {name}: {e}", ""
+        if rc is None:
+            return False, f"{name} timed out after {timeout} s", output
+        if rc != 0:
+            return False, f"{name} exited with status {rc}", output
+        return True, "", output
+
+    # ------------------------------------------------------------- prompts
     def prompt_project_name(self):
         """Prompt user for project name and validate it"""
         while True:
-            self.project_name = input("Enter project name: ").strip()
+            self.project_name = self.ask("Enter project name: ").strip()
 
             if not self.project_name:
                 print("Project name cannot be empty. Please try again.")
                 continue
 
-            # Check for invalid characters
             invalid_chars = ['/', '\\', ':', '*', '?', '"', '<', '>', '|', ' ']
             if any(char in self.project_name for char in invalid_chars):
                 print(f"Project name contains invalid characters: {invalid_chars}")
@@ -75,7 +267,6 @@ class SALSAWorkflowManager:
 
             self.project_dir = os.path.join(self.projects_dir, self.project_name)
 
-            # Check if project already exists
             if os.path.exists(self.project_dir):
                 choice = self.handle_existing_project()
                 if choice == "retry":
@@ -85,7 +276,6 @@ class SALSAWorkflowManager:
                     self._is_partial_overwrite = False
                     break
                 elif choice == "partial_overwrite":
-                    # Project exists, user wants partial overwrite
                     self._is_partial_overwrite = True
                     break
                 elif choice == "cancel":
@@ -108,14 +298,14 @@ class SALSAWorkflowManager:
         print("4. Cancel")
 
         while True:
-            choice = input("Enter your choice (1-4): ").strip()
+            choice = self.ask("Enter your choice (1-4): ").strip()
 
             if choice == "1":
-                confirm = input(f"This will DELETE ALL data in '{self.project_name}'. Are you sure? (y/N): ").lower()
-                if confirm == 'y':
+                confirm = self.ask(f"This will DELETE ALL data in '{self.project_name}'. "
+                                   "Are you sure? (y/N): ").strip().lower()
+                if confirm in ('y', 'yes'):
                     return "full_overwrite"
-                else:
-                    continue
+                continue
             elif choice == "2":
                 return "partial_overwrite"
             elif choice == "3":
@@ -129,10 +319,8 @@ class SALSAWorkflowManager:
         """Handle partial overwrite by selecting which steps to re-run"""
         print(f"\nPartial overwrite for project '{self.project_name}'")
 
-        # Set up log file for partial overwrite
-        self.log_file = os.path.join(self.project_dir, "log")
-
-        # Mark this as partial overwrite
+        # Projects made by older versions may lack parts of the layout.
+        self.log_file = create_project_layout(self.salsa_dir, self.project_dir)
         self._is_partial_overwrite = True
 
         print("Select which step to start from:")
@@ -140,49 +328,41 @@ class SALSAWorkflowManager:
         print("2. Approximation step (keep substitution results)")
         print("3. Run propagate.py only (keep all analysis results)")
 
-        # Check for existing substitution scripts if user wants to start from substitution
-        substitution_scripts = [
-            "generate_substitutions_textual.py",
-            "icsd_parser.py",
-            "Semiconductors_Workflow.py"
-        ]
-
         while True:
-            step_choice = input("Enter step to start from (1-3): ").strip()
+            step_choice = self.ask("Enter step to start from (1-3): ").strip()
 
             if step_choice == "1":
-                # Starting from substitution - let user choose which script
                 print("\nSubstitution step has multiple scripts:")
-                for i, script in enumerate(substitution_scripts, 1):
+                for i, script in enumerate(SUBSTITUTION_SCRIPTS, 1):
                     print(f"  {i}. {script}")
 
                 while True:
-                    script_choice = input(f"Start from which script? (1-{len(substitution_scripts)}): ").strip()
+                    script_choice = self.ask(
+                        f"Start from which script? (1-{len(SUBSTITUTION_SCRIPTS)}): ").strip()
                     try:
                         script_idx = int(script_choice) - 1
-                        if 0 <= script_idx < len(substitution_scripts):
-                            # Clear results from this script onwards
-                            self.clear_partial_results("substitution", script_idx)
-                            self.run_substitution = True
-                            self.run_approximation = True
-                            self.run_propagate = True
-                            self.substitution_start_script = script_idx
-                            return
-                        else:
-                            print(f"Please enter a number between 1 and {len(substitution_scripts)}")
                     except ValueError:
                         print("Please enter a valid number")
+                        continue
+                    if 0 <= script_idx < len(SUBSTITUTION_SCRIPTS):
+                        break
+                    print(f"Please enter a number between 1 and {len(SUBSTITUTION_SCRIPTS)}")
+
+                self.clear_partial_results("substitution", script_idx)
+                self.run_substitution = True
+                self.run_approximation = True
+                self.substitution_start_script = script_idx
+                self.run_propagate = self.prompt_propagate()
+                return
 
             elif step_choice == "2":
-                # Starting from approximation
                 self.clear_partial_results("approximation", 0)
                 self.run_substitution = False
                 self.run_approximation = True
-                self.run_propagate = True
+                self.run_propagate = self.prompt_propagate()
                 return
 
             elif step_choice == "3":
-                # Starting from propagate only
                 self.run_substitution = False
                 self.run_approximation = False
                 self.run_propagate = True
@@ -191,6 +371,10 @@ class SALSAWorkflowManager:
             else:
                 print("Please enter 1, 2, or 3")
 
+    def prompt_propagate(self):
+        return self.prompt_yes_no(
+            "Also run propagate.py (Stages 3-4; may submit cluster jobs)? (y/N): ")
+
     def clear_partial_results(self, start_step, script_index=0):
         """Clear results from specified step onwards"""
         print(f"Clearing results from {start_step} step onwards...")
@@ -198,13 +382,12 @@ class SALSAWorkflowManager:
         if start_step == "substitution":
             substitution_result_dir = os.path.join(self.project_dir, "substitution_result")
             if os.path.exists(substitution_result_dir):
-                # Clear specific files based on script index
                 files_to_clear = []
-                if script_index <= 0:  # Starting from generate_substitutions_textual
+                if script_index <= 0:
                     files_to_clear.extend(["substitutions_textual.txt"])
-                if script_index <= 1:  # Starting from icsd_parser or earlier
+                if script_index <= 1:
                     files_to_clear.extend(["ions_codes", "ions_values", "semiconductors_existing_values.csv"])
-                if script_index <= 2:  # Starting from Semiconductors_Workflow or earlier
+                if script_index <= 2:
                     files_to_clear.extend(["similar_env_count_matrix.npy", "substitution_matrix_alpha.png"])
 
                 for file in files_to_clear:
@@ -213,13 +396,12 @@ class SALSAWorkflowManager:
                         os.remove(file_path)
                         print(f"  Removed: {file}")
 
-            # Also clear approximation results since they depend on substitution
+            # Approximation results depend on substitution results
             self.clear_partial_results("approximation", 0)
 
         elif start_step == "approximation":
             approximation_result_dir = os.path.join(self.project_dir, "Approximation_result")
             if os.path.exists(approximation_result_dir):
-                # Clear all approximation results
                 for file in os.listdir(approximation_result_dir):
                     file_path = os.path.join(approximation_result_dir, file)
                     if os.path.isfile(file_path):
@@ -233,14 +415,8 @@ class SALSAWorkflowManager:
         if not os.path.exists(self.datasets_dir):
             print(f"Error: Datasets directory not found at {self.datasets_dir}")
             return []
-
-        datasets = []
-        for item in os.listdir(self.datasets_dir):
-            dataset_path = os.path.join(self.datasets_dir, item)
-            if os.path.isdir(dataset_path):
-                datasets.append(item)
-
-        return sorted(datasets)
+        return sorted(item for item in os.listdir(self.datasets_dir)
+                      if os.path.isdir(os.path.join(self.datasets_dir, item)))
 
     def prompt_dataset_selection(self):
         """Prompt user to select a dataset"""
@@ -255,407 +431,362 @@ class SALSAWorkflowManager:
             print(f"  {i}. {dataset}")
 
         while True:
+            choice = self.ask(f"\nSelect dataset (1-{len(datasets)}): ").strip()
+            if not choice:
+                continue
             try:
-                choice = input(f"\nSelect dataset (1-{len(datasets)}): ").strip()
-                if not choice:
-                    continue
-
                 choice_idx = int(choice) - 1
-                if 0 <= choice_idx < len(datasets):
-                    self.selected_dataset = datasets[choice_idx]
-                    self.dataset_path = os.path.join(self.datasets_dir, self.selected_dataset)
-                    break
-                else:
-                    print(f"Please enter a number between 1 and {len(datasets)}")
             except ValueError:
                 print("Please enter a valid number")
+                continue
+            if 0 <= choice_idx < len(datasets):
+                self.selected_dataset = datasets[choice_idx]
+                self.dataset_path = os.path.join(self.datasets_dir, self.selected_dataset)
+                break
+            print(f"Please enter a number between 1 and {len(datasets)}")
 
         print(f"Selected dataset: {self.selected_dataset}")
         return True
 
     def setup_project_structure(self):
-        """Create the basic project directory structure"""
+        """Create the project directory with the standard layout"""
         print(f"\nSetting up project structure for '{self.project_name}'...")
-
-        # Create main project directory
-        os.makedirs(self.project_dir, exist_ok=True)
-
-        # Setup log file and initial log entries (like bash script)
-        self.log_file = os.path.join(self.project_dir, "log")
-
-        with open(self.log_file, 'w') as f:
-            f.write(f"SALSA project log for {self.project_name}\n")
-
-            # Add banner (like bash script)
-            banner_file = os.path.join(self.salsa_dir, "banner.txt")
-            if os.path.exists(banner_file):
-                with open(banner_file, 'r') as banner:
-                    f.write(banner.read())
-
-            f.write(f"Project set up at {self.get_timestamp()}\n")
-
-        # Copy empty inventory template (like bash script)
-        empty_inventory = os.path.join(self.data_dir, "template_inventory.csv")
-
-        if os.path.exists(empty_inventory):
-            shutil.copy2(empty_inventory, os.path.join(self.project_dir, "inventory.csv"))
-            # Also copy as blank_inventory.csv (matching your structure)
-            shutil.copy2(empty_inventory, os.path.join(self.project_dir, "template_inventory.csv"))
-        else:
-            # Create minimal inventory.csv if template doesn't exist
-            inventory_columns = ["index", "compound_name", "compound_ID", "composition_dictionary",
-                               "source", "status", "interpolated_property_dictionary"]
-            df = pd.DataFrame(columns=inventory_columns)
-            df.to_csv(os.path.join(self.project_dir, "inventory.csv"), index=False)
-            df.to_csv(os.path.join(self.project_dir, "blank_inventory.csv"), index=False)
-
-        # Create project directories (just basic structure, let propagate.py handle computational setup)
-        directories_to_create = [
-            "substitution_result",
-            "Approximation_result"
-        ]
-
-        for directory in directories_to_create:
-            os.makedirs(os.path.join(self.project_dir, directory), exist_ok=True)
-
-        self.log_message("Created project directory structure with result folders")
-
+        self.log_file = create_project_layout(self.salsa_dir, self.project_dir)
         print(f"Project structure created at: {self.project_dir}")
 
     def prompt_workflow_steps(self):
         """Prompt user which workflow steps to run"""
         print("\nSALSA Workflow Steps:")
-        print("1. Substitution - Generate substituted compounds")
-        print("2. Approximation - Generate candidate compound inventory")
-        print("3. Run propagate.py - Start USPEX and CRYSTAL calculations")
+        print("1. Substitution - Generate the ionic substitution table (Stage 1)")
+        print("2. Approximation - Generate candidate compound inventory (Stage 2)")
+        print("3. Run propagate.py - USPEX and CRYSTAL setup; may submit cluster jobs (Stages 3-4)")
 
         self.run_substitution = self.prompt_yes_no("\nRun substitution step? (y/N): ")
         self.run_approximation = self.prompt_yes_no("Run approximation step? (y/N): ")
         self.run_propagate = self.prompt_yes_no("Run propagate.py? (y/N): ")
-
-        # Initialize script starting point
         self.substitution_start_script = 0
+
+    def prompt_substitution_table(self):
+        """When Stage 2 runs without Stage 1, offer tables shipped with the dataset."""
+        self.substitutions_override = None
+        if not self.run_approximation or self.run_substitution:
+            return
+        shipped = find_shipped_substitution_tables(self.dataset_path)
+        if not shipped:
+            return
+        print("\nSubstitution table for the approximation step:")
+        print("  0. This project's Stage 1 output (substitution_result/substitutions_textual.txt)")
+        for i, path in enumerate(shipped, 1):
+            print(f"  {i}. {os.path.basename(path)} (shipped with the dataset)")
+        while True:
+            choice = self.ask(f"Select table (0-{len(shipped)}) [0]: ").strip()
+            if choice in ("", "0"):
+                return
+            try:
+                idx = int(choice)
+            except ValueError:
+                idx = -1
+            if 1 <= idx <= len(shipped):
+                self.substitutions_override = shipped[idx - 1]
+                return
+            print(f"Please enter a number between 0 and {len(shipped)}")
 
     def prompt_yes_no(self, message, default=False):
         """Prompt user for yes/no response"""
         while True:
-            response = input(message).strip().lower()
+            response = self.ask(message).strip().lower()
             if response in ['y', 'yes']:
                 return True
-            elif response in ['n', 'no', '']:
+            elif response in ['n', 'no']:
+                return False
+            elif response == '':
                 return default
             else:
                 print("Please enter 'y' for yes or 'n' for no")
 
+    # --------------------------------------------------------------- steps
+    @staticmethod
+    def banner(title):
+        print("\n" + "=" * 50)
+        print(title)
+        print("=" * 50)
+
     def run_substitution_step(self):
-        """Run the substitution workflow in the correct order"""
-        if not self.run_substitution:
-            return
-
-        print("\n" + "="*50)
-        print("RUNNING SUBSTITUTION STEP")
-        print("="*50)
-
+        """Run the Stage 1 scripts in order. Returns True on success."""
+        self.banner("RUNNING SUBSTITUTION STEP")
         self.log_message("Starting substitution step")
 
-        # Define the order of substitution scripts
-        substitution_script_order = [
-            "generate_substitutions_textual.py",
-            "icsd_parser.py",
-            "Semiconductors_Workflow.py"
-        ]
-
-        # Run substitution scripts starting from specified script
-        for i, script in enumerate(substitution_script_order):
+        for i, script in enumerate(SUBSTITUTION_SCRIPTS):
             if i < self.substitution_start_script:
                 print(f"Skipping: {script} (starting from script {self.substitution_start_script + 1})")
                 continue
+            ok, detail, _ = self.run_script(os.path.join(self.substitution_dir, script),
+                                            ['--dataset', self.dataset_path, '--output', self.project_dir])
+            if not ok:
+                self.log_message(f"FAILED: {detail}")
+                print(f"✗ Failed: {script}")
+                self.record("Stage 1 substitution", "failed", detail)
+                return False
+            self.log_message(f"Completed {script}")
+            print(f"✓ Completed: {script}")
 
-            script_path = os.path.join(self.substitution_dir, script)
-
-            if not os.path.exists(script_path):
-                self.log_message(f"Warning: {script} not found in substitution directory")
-                continue
-
-            self.log_message(f"Running substitution script: {script}")
-            print(f"Currently running: {script}")
-
-            try:
-                # Change to project directory for script execution
-                os.chdir(self.project_dir)
-
-                # Run the script with dataset and output paths
-                result = subprocess.run([
-                    sys.executable, script_path,
-                    '--dataset', self.dataset_path,
-                    '--output', self.project_dir
-                ], capture_output=True, text=True, timeout=3600)
-
-                if result.returncode == 0:
-                    self.log_message(f"Successfully completed {script}")
-                    print(f"✓ Completed: {script}")
-                    if result.stdout:
-                        self.log_message(f"Output: {result.stdout.strip()}")
-                else:
-                    self.log_message(f"Error in {script}: {result.stderr}")
-                    print(f"✗ Failed: {script}")
-                    # Don't continue if a script fails
-                    self.log_message(f"Stopping substitution workflow due to error in {script}")
-                    return
-
-            except subprocess.TimeoutExpired:
-                self.log_message(f"Timeout running {script}")
-                print(f"⏱ Timeout: {script}")
-                return
-            except Exception as e:
-                self.log_message(f"Exception running {script}: {str(e)}")
-                print(f"✗ Exception in {script}: {str(e)}")
-                return
-
-        self.log_message("Substitution step completed successfully")
+        self.record("Stage 1 substitution", "ok")
+        return True
 
     def run_approximation_step(self):
-        """Run the approximation workflow"""
-        if not self.run_approximation:
-            return
-
-        print("\n" + "="*50)
-        print("RUNNING APPROXIMATION STEP")
-        print("="*50)
-
+        """Run Stage 2 and copy its inventory to inventory.csv. Returns True on success."""
+        self.banner("RUNNING APPROXIMATION STEP")
         self.log_message("Starting approximation step")
 
-        # Find approximation scripts
-        approximation_scripts = []
-        for script in os.listdir(self.approximation_dir):
-            if script.endswith('.py') and not script.startswith('__'):
-                approximation_scripts.append(script)
+        args = ['--dataset', self.dataset_path, '--output', self.project_dir]
+        if self.substitutions_override:
+            args += ['--substitutions', self.substitutions_override]
+            self.log_message(f"Using substitution table {self.substitutions_override}")
 
-        if not approximation_scripts:
-            self.log_message("No approximation scripts found")
-            return
+        for script in APPROXIMATION_SCRIPTS:
+            ok, detail, _ = self.run_script(os.path.join(self.approximation_dir, script), args)
+            if not ok:
+                self.log_message(f"FAILED: {detail}")
+                print(f"✗ Failed: {script}")
+                self.record("Stage 2 approximation", "failed", detail)
+                return False
+            self.log_message(f"Completed {script}")
+            print(f"✓ Completed: {script}")
 
-        # Run each approximation script
-        for script in sorted(approximation_scripts):
-            script_path = os.path.join(self.approximation_dir, script)
-            self.log_message(f"Running approximation script: {script}")
-            print(f"Currently running: {script}")
-
-            try:
-                os.chdir(self.project_dir)
-
-                result = subprocess.run([
-                    sys.executable, script_path,
-                    '--dataset', self.dataset_path,
-                    '--output', self.project_dir
-                ], capture_output=True, text=True, timeout=3600)
-
-                if result.returncode == 0:
-                    self.log_message(f"Successfully completed {script}")
-                    print(f"✓ Completed: {script}")
-                    if result.stdout:
-                        self.log_message(f"Output: {result.stdout.strip()}")
-                else:
-                    self.log_message(f"Error in {script}: {result.stderr}")
-                    print(f"✗ Failed: {script}")
-
-            except subprocess.TimeoutExpired:
-                self.log_message(f"Timeout running {script}")
-                print(f"⏱ Timeout: {script}")
-            except Exception as e:
-                self.log_message(f"Exception running {script}: {str(e)}")
-                print(f"✗ Exception in {script}: {str(e)}")
-
-        self.log_message("Approximation step completed")
-
-        # Replace inventory.csv with new candidate compounds for propagate.py
-        self.update_inventory_with_candidates()
+        ok, detail = self.update_inventory_with_candidates()
+        self.record("Stage 2 approximation", "ok" if ok else "failed", detail)
+        return ok
 
     def update_inventory_with_candidates(self):
-        """Replace inventory.csv with new candidate compounds from approximation step"""
-        approximation_result_dir = os.path.join(self.project_dir, "Approximation_result")
-        candidate_inventory_file = os.path.join(approximation_result_dir, "new_candidate_compound_inventory.csv")
+        """Replace inventory.csv with the Stage 2 candidates. Returns (ok, detail)."""
+        candidate_file = os.path.join(self.project_dir, "Approximation_result",
+                                      "new_candidate_compound_inventory.csv")
         main_inventory_file = os.path.join(self.project_dir, "inventory.csv")
 
-        if os.path.exists(candidate_inventory_file):
-            try:
-                # Read the new candidate compounds
-                candidate_df = pd.read_csv(candidate_inventory_file)
+        if not os.path.isfile(candidate_file):
+            detail = "new_candidate_compound_inventory.csv was not written"
+            self.log_message(f"FAILED: {detail}; inventory.csv unchanged")
+            return False, detail
+        try:
+            if os.path.exists(main_inventory_file):
+                shutil.copy2(main_inventory_file, os.path.join(self.project_dir, "inventory_backup.csv"))
+                self.log_message("Backed up existing inventory to inventory_backup.csv")
+            shutil.copy2(candidate_file, main_inventory_file)
+            with open(main_inventory_file, newline="") as f:
+                n_rows = max(sum(1 for _ in f) - 1, 0)
+        except OSError as e:
+            detail = f"could not update inventory.csv: {e}"
+            self.log_message(f"FAILED: {detail}")
+            return False, detail
 
-                # Save current inventory as backup
-                if os.path.exists(main_inventory_file):
-                    backup_file = os.path.join(self.project_dir, "inventory_backup.csv")
-                    shutil.copy2(main_inventory_file, backup_file)
-                    self.log_message(f"Backed up existing inventory to inventory_backup.csv")
-
-                # Replace main inventory with candidate compounds
-                candidate_df.to_csv(main_inventory_file, index=False)
-
-                self.log_message(f"Updated inventory.csv with {len(candidate_df)} candidate compounds from approximation step")
-                print(f"✓ Updated inventory.csv with {len(candidate_df)} candidate compounds")
-
-            except Exception as e:
-                self.log_message(f"Error updating inventory: {str(e)}")
-                print(f"Warning: Could not update inventory.csv - {str(e)}")
-        else:
-            self.log_message("No new_candidate_compound_inventory.csv found - inventory.csv unchanged")
-            print("Warning: No candidate compounds found to update inventory")
+        self.log_message(f"Updated inventory.csv with {n_rows} candidate compounds")
+        print(f"✓ Updated inventory.csv with {n_rows} candidate compounds")
+        return True, f"{n_rows} candidates in inventory.csv"
 
     def run_propagate_step(self):
-        """Run propagate.py to start calculations"""
-        if not self.run_propagate:
-            return
-
-        print("\n" + "="*50)
-        print("RUNNING PROPAGATE.PY")
-        print("="*50)
-
+        """Run propagate.py -d <project>. Returns True if it exited with status 0."""
+        self.banner("RUNNING PROPAGATE.PY")
         self.log_message("Starting propagate.py")
 
-        # Set up USPEX and CRYSTAL directories first (propagate.py expects these)
-        self.setup_calculation_templates()
-
-        # Path to propagate.py script
-        propagate_script = os.path.join(self.salsa_dir, "propagate.py")
-
-        if not os.path.exists(propagate_script):
-            self.log_message(f"Error: propagate.py not found at {propagate_script}")
-            print(f"Error: propagate.py not found at {propagate_script}")
-            return
-
-        self.log_message(f"Running propagate.py for project: {self.project_name}")
-        print(f"Currently running: propagate.py -d {self.project_name}")
-
         try:
-            # Change to SALSA directory for propagate.py execution
-            os.chdir(self.salsa_dir)
+            self.setup_calculation_templates()
+        except OSError as e:
+            detail = f"could not copy USPEX/CRYSTAL templates: {e}"
+            self.log_message(f"FAILED: {detail}")
+            self.record("Stages 3-4 propagate.py", "failed", detail)
+            return False
 
-            # Run propagate.py with project directory argument
-            result = subprocess.run([
-                sys.executable, propagate_script,
-                '-d', self.project_name
-            ], capture_output=True, text=True, timeout=7200)  # 2 hour timeout
+        propagate_script = os.path.join(self.salsa_dir, "propagate.py")
+        if not os.path.isfile(propagate_script):
+            detail = f"propagate.py not found at {propagate_script}"
+            self.log_message(f"FAILED: {detail}")
+            self.record("Stages 3-4 propagate.py", "failed", detail)
+            return False
 
-            if result.returncode == 0:
-                self.log_message("Successfully completed propagate.py")
-                print("✓ Completed: propagate.py")
-                if result.stdout:
-                    self.log_message(f"Output: {result.stdout.strip()}")
-            else:
-                self.log_message(f"Error in propagate.py: {result.stderr}")
-                print("✗ Failed: propagate.py")
-                print(f"Error details: {result.stderr}")
+        self.log_message(f"Running propagate.py -d {self.project_name}")
+        try:
+            rc, output = self.run_command([sys.executable, propagate_script, '-d', self.project_name],
+                                          cwd=self.salsa_dir, timeout=PROPAGATE_TIMEOUT_S)
+        except OSError as e:
+            rc, output = 1, f"could not start propagate.py: {e}"
+        self.slurm_submissions_seen = len(SLURM_SUBMIT_PATTERN.findall(output))
 
-        except subprocess.TimeoutExpired:
-            self.log_message("Timeout running propagate.py (2 hours)")
-            print("⏱ Timeout: propagate.py (2 hours)")
-        except Exception as e:
-            self.log_message(f"Exception running propagate.py: {str(e)}")
-            print(f"✗ Exception in propagate.py: {str(e)}")
-
-        self.log_message("Propagate step completed")
+        if rc is None:
+            detail = f"propagate.py timed out after {PROPAGATE_TIMEOUT_S} s"
+        elif rc != 0:
+            detail = f"propagate.py exited with status {rc}"
+        else:
+            detail = ""
+        if detail:
+            self.log_message(f"FAILED: {detail}")
+            print("✗ Failed: propagate.py")
+            self.record("Stages 3-4 propagate.py", "failed", detail)
+            return False
+        self.log_message("propagate.py exited with status 0")
+        self.record("Stages 3-4 propagate.py", "ok")
+        return True
 
     def setup_calculation_templates(self):
-        """Setup USPEX and CRYSTAL input templates for propagate.py"""
+        """Copy the default USPEX and CRYSTAL inputs into the project if its template dirs are empty"""
         print("Setting up calculation input templates...")
+        for label, inputs_dir, default_dir in (
+                ("USPEX", os.path.join(self.project_dir, "USPEX", "inputs"),
+                 os.path.join(self.uspex_setup_dir, "DefaultUSPEXinput")),
+                ("CRYSTAL", os.path.join(self.project_dir, "CRYSTAL", "inputs"),
+                 os.path.join(self.crystal_setup_dir, "DefaultCRYSTALinput"))):
+            os.makedirs(inputs_dir, exist_ok=True)
+            if os.listdir(inputs_dir) or not os.path.isdir(default_dir):
+                continue
+            shutil.copytree(default_dir, inputs_dir, dirs_exist_ok=True)
+            self.log_message(f"Copied {label} input templates")
+            print(f"✓ Copied {label} input templates")
 
-        # Create USPEX directories and copy templates
-        uspex_inputs_dir = os.path.join(self.project_dir, "USPEX", "inputs")
-        os.makedirs(uspex_inputs_dir, exist_ok=True)
+    # ------------------------------------------------------------- summary
+    def print_summary(self):
+        """Print what ran and what did not. Returns the process exit status."""
+        self.banner("SUMMARY")
+        for step, status, detail in self.results:
+            line = f"  {step:<26} {status.upper()}"
+            if detail:
+                line += f"  ({detail})"
+            print(line)
+            self.log_message(f"Summary: {line.strip()}", print_to_console=False)
 
-        # Copy USPEX templates if directory is empty
-        if not os.listdir(uspex_inputs_dir):
-            default_uspex_input = os.path.join(self.salsa_dir, "3. USPEX_setup", "DefaultUSPEXinput")
-            if os.path.exists(default_uspex_input):
-                for item in os.listdir(default_uspex_input):
-                    src = os.path.join(default_uspex_input, item)
-                    dst = os.path.join(uspex_inputs_dir, item)
-                    if os.path.isdir(src):
-                        shutil.copytree(src, dst, dirs_exist_ok=True)
-                    else:
-                        shutil.copy2(src, dst)
-                self.log_message("Copied USPEX input templates")
-                print("✓ Copied USPEX input templates")
+        ran_propagate = any(step.startswith("Stages 3-4") and status != "not run"
+                            for step, status, _ in self.results)
+        if not ran_propagate:
+            jobs = "No cluster jobs were submitted: propagate.py was not run."
+        elif self.slurm_submissions_seen:
+            jobs = (f"propagate.py printed {self.slurm_submissions_seen} 'Submitted batch job' line(s); "
+                    "check them with squeue.")
+        else:
+            jobs = ("propagate.py printed no 'Submitted batch job' line, so as far as this manager "
+                    "can tell no cluster jobs were submitted. See its output above.")
+        print(jobs)
+        self.log_message(jobs, print_to_console=False)
 
-        # Create CRYSTAL directories and copy templates
-        crystal_inputs_dir = os.path.join(self.project_dir, "CRYSTAL", "inputs")
-        os.makedirs(crystal_inputs_dir, exist_ok=True)
+        failed = [step for step, status, _ in self.results if status == "failed"]
+        if failed:
+            self.log_message(f"SALSA workflow finished with FAILED step(s): {', '.join(failed)}")
+            status = EXIT_STEP_FAILED
+        elif not any(status == "ok" for _, status, _ in self.results):
+            self.log_message("SALSA workflow finished: no steps were selected")
+            status = EXIT_OK
+        else:
+            self.log_message("SALSA workflow finished: every selected step succeeded")
+            status = EXIT_OK
+        if self.log_file:
+            print(f"Project log: {self.log_file}")
+        return status
 
-        # Copy CRYSTAL templates if directory is empty
-        if not os.listdir(crystal_inputs_dir):
-            default_crystal_input = os.path.join(self.salsa_dir, "4. CRYSTAL_setup", "DefaultCRYSTALinput")
-            if os.path.exists(default_crystal_input):
-                for item in os.listdir(default_crystal_input):
-                    src = os.path.join(default_crystal_input, item)
-                    dst = os.path.join(crystal_inputs_dir, item)
-                    if os.path.isdir(src):
-                        shutil.copytree(src, dst, dirs_exist_ok=True)
-                    else:
-                        shutil.copy2(src, dst)
-                self.log_message("Copied CRYSTAL input templates")
-                print("✓ Copied CRYSTAL input templates")
-
-    def setup_calculation_inputs(self):
-        """Legacy method - now handled by propagate.py"""
-        pass
+    def run_selected_steps(self):
+        """Run the selected steps; a failed step stops the steps that depend on it."""
+        steps = [
+            ("Stage 1 substitution", self.run_substitution, self.run_substitution_step),
+            ("Stage 2 approximation", self.run_approximation, self.run_approximation_step),
+            ("Stages 3-4 propagate.py", self.run_propagate, self.run_propagate_step),
+        ]
+        failed = False
+        for label, selected, func in steps:
+            if not selected:
+                self.record(label, "not run", "not selected")
+            elif failed:
+                self.record(label, "not run", "an earlier step failed")
+            elif not func():
+                failed = True
 
     def run_workflow(self):
-        """Run the complete SALSA workflow"""
+        """Run the interactive workflow. Returns the process exit status."""
         print("SALSA Workflow Manager")
-        print("="*50)
+        print("=" * 50)
 
         try:
-            # Step 1: Get project name
             if not self.prompt_project_name():
-                return
+                return EXIT_OK
 
-            # Step 2: Handle workflow based on project type
+            if not self.prompt_dataset_selection():
+                return EXIT_STEP_FAILED
+
             if self._is_partial_overwrite:
-                # For partial overwrite, still need dataset selection
-                if not self.prompt_dataset_selection():
-                    return
-                # Handle partial overwrite - this sets the workflow flags
                 self.handle_partial_overwrite()
             else:
-                # Normal workflow for new projects or full overwrite
-                # Step 2: Select dataset
-                if not self.prompt_dataset_selection():
-                    return
-
-                # Step 3: Setup project structure
                 self.setup_project_structure()
-
-                # Step 4: Prompt for workflow steps
                 self.prompt_workflow_steps()
 
-            # Step 5: Run selected workflow steps
-            self.run_substitution_step()
-            self.run_approximation_step()
-            self.run_propagate_step()
+            self.prompt_substitution_table()
+            self.run_selected_steps()
+            return self.print_summary()
 
-            # Step 7: Summary
-            print("\n" + "="*50)
-            print("WORKFLOW COMPLETED")
-            print("="*50)
-
-            self.log_message("SALSA workflow completed successfully")
-
-            print("\nProject log printout:")
-            with open(self.log_file, 'r') as f:
-                print(f.read())
-
+        except InputClosed as e:
+            message = f"Input ended while waiting for an answer to '{e}'. Nothing further was run."
+            print(f"\nError: {message}", file=sys.stderr)
+            self.log_message(message, print_to_console=False)
+            if self.results:
+                self.print_summary()
+            return EXIT_INPUT_CLOSED
         except KeyboardInterrupt:
             print("\n\nWorkflow interrupted by user")
-            if hasattr(self, 'log_file'):
-                self.log_message("Workflow interrupted by user")
+            self.log_message("Workflow interrupted by user", print_to_console=False)
+            return EXIT_INTERRUPTED
         except Exception as e:
-            print(f"\nError: {str(e)}")
-            if hasattr(self, 'log_file'):
-                self.log_message(f"Workflow failed with error: {str(e)}")
+            print(f"\nError: {e}", file=sys.stderr)
+            self.log_message(f"Workflow failed with error: {e}", print_to_console=False)
+            return EXIT_STEP_FAILED
 
-def main():
-    workflow = SALSAWorkflowManager()
-    workflow.run_workflow()
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="SALSA_WorkFlow_Manager.py",
+        description="Create a SALSA project and run its workflow steps. Without options the "
+                    "manager asks for the project name, dataset and steps; answers can be "
+                    "piped in, one per line.",
+        epilog="Example (new project, Stages 1-2 only):\n"
+               "  printf 'demo\\n1\\ny\\ny\\nn\\n' | python SALSA_WorkFlow_Manager.py\n\n"
+               "Exit status: 0 every selected step succeeded, 1 a step failed, "
+               "2 input ended early, 130 interrupted.",
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--new-project", metavar="NAME",
+                        help="create Projects/NAME with the standard layout and exit "
+                             "(what setup_project.sh runs)")
+    parser.add_argument("--uspex-input", metavar="DIR",
+                        help="with --new-project: copy DIR into the project's USPEX/inputs")
+    args = parser.parse_args(argv)
+    if args.uspex_input and not args.new_project:
+        parser.error("--uspex-input requires --new-project")
+    return args
+
+
+def new_project(salsa_dir, name, uspex_input_dir=None):
+    """Non-interactive project creation. Returns the process exit status."""
+    invalid_chars = ['/', '\\', ':', '*', '?', '"', '<', '>', '|', ' ']
+    if not name or any(c in name for c in invalid_chars) or name in (".", ".."):
+        print(f"Error: invalid project name '{name}'", file=sys.stderr)
+        return EXIT_STEP_FAILED
+    project_dir = os.path.join(salsa_dir, "Projects", name)
+    if os.path.exists(project_dir):
+        print(f"Error: cannot set up '{name}': {project_dir} already exists.", file=sys.stderr)
+        return EXIT_PROJECT_EXISTS
+    if uspex_input_dir and not os.path.isdir(uspex_input_dir):
+        print(f"Error: USPEX input directory not found: {uspex_input_dir}", file=sys.stderr)
+        return EXIT_STEP_FAILED
+    print(f'Setting up a project named "{name}".')
+    log_file = create_project_layout(salsa_dir, project_dir, uspex_input_dir)
+    print(f"Project created at {project_dir}")
+    print(f"Project log: {log_file}")
+    return EXIT_OK
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    try:
+        salsa_dir = resolve_salsa_dir()
+    except SystemExit as e:
+        print(e, file=sys.stderr)
+        return EXIT_STEP_FAILED
+    if args.new_project:
+        return new_project(salsa_dir, args.new_project, args.uspex_input)
+    return SALSAWorkflowManager(salsa_dir).run_workflow()
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
