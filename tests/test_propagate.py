@@ -494,3 +494,19 @@ def test_crystal_error_output_fails_the_row(tmp_path):
     assert result.returncode == propagate.EXIT_FAILED
     assert row0(env)["status"] == "CRYSTAL(1_Error)"
     assert len(env.sbatch_calls()) == 2
+
+
+def test_malformed_row_is_marked_and_the_others_still_run(tmp_path):
+    env = Env(tmp_path)
+    bad = dict(NEW_ROW, compound_name="Broken", composition_dictionary="Ag4Br2S")
+    good = dict(NEW_ROW, compound_name="AgBr", composition_dictionary="Ag:1::Br:1")
+    env.write_inventory([bad, good])
+    result = env.run()
+    assert result.returncode == propagate.EXIT_FAILED
+    assert "Traceback" not in result.stderr
+    inv = env.inventory()
+    assert inv.iloc[0]["status"] == "Stalled because inventory row unreadable"
+    assert inv.iloc[0]["composition_dictionary"] == "Ag4Br2S"
+    assert "Broken: cannot read this inventory row" in result.stdout
+    assert inv.iloc[1]["status"] == "USPEX(Submitted)"
+    assert len(env.sbatch_calls()) == 1

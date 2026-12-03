@@ -1033,7 +1033,18 @@ def run(args):
     extant_ids = [i for i in df["compound_ID"].tolist() if i]
     problems = []
     for idx in rows_to_run:
-        row = InventoryRow(df.loc[idx], ctx)
+        try:
+            row = InventoryRow(df.loc[idx], ctx)
+        except (ValueError, SyntaxError, TypeError) as exc:
+            # One malformed row must not stop the others.
+            name = df.at[idx, "compound_name"] or "row {}".format(idx + 1)
+            message = "cannot read this inventory row: {}".format(exc)
+            print("{}: {}".format(name, message))
+            df.at[idx, "status"] = "Stalled because inventory row unreadable"
+            df.at[idx, "row_last_updated"] = get_time()
+            write_inventory(df, ctx.inventory_path)
+            problems.append((name, message))
+            continue
         try:
             row.propagate(extant_ids)
         except (PropagateError, OSError, ValueError, subprocess.SubprocessError) as exc:
