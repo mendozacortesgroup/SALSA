@@ -27,7 +27,7 @@ python3 --version                       # must be 3.10, 3.11 or 3.12
 python3 -m venv .venv                   # or python3.12 -m venv .venv, etc.
 source .venv/bin/activate
 pip install --only-binary=:all: -r requirements-dev.txt -c constraints.txt
-python -m pytest tests -q               # about 30 s
+python -m pytest tests -q               # about 50 s
 printf 'demo\n1\ny\ny\nn\n' | python SALSA_WorkFlow_Manager.py
 ```
 
