@@ -3,10 +3,6 @@
 # Adapted slightly from a function created by Marcus which was adapted from code by Danny
 
 import argparse
-import glob
-import matplotlib
-matplotlib.use('tkagg') # <-- THIS MAKES IT FAST!
-import os
 
 # Determines the bandgap in eV as well as the bandgap type
 def get_bandgap(output_content, return_type=True, verbose=False):
@@ -145,26 +141,29 @@ def get_bandgap(output_content, return_type=True, verbose=False):
 
 #################################################################################
 
-parser = argparse.ArgumentParser()
-parser.add_argument('-f', '--filename', required=True, help="Crystal output filename")
-parser.add_argument('-nt', '--no_type', action='store_true', help="Don't print bandgap type. Otherwise it is printed by default.")
-args = parser.parse_args()
+def main(argv=None):
+    parser = argparse.ArgumentParser()
+    parser.add_argument('-f', '--filename', required=True, help="Crystal output filename")
+    parser.add_argument('-nt', '--no_type', action='store_true', help="Don't print bandgap type. Otherwise it is printed by default.")
+    args = parser.parse_args(argv)
 
-#################################################################################
-output_content = []
+    output_content = []
+    with open(args.filename, 'r') as f:
+        for line in f:
+            if "SCF ENDED" in line:
+                break
+            else:
+                output_content.append(line)
 
-with open(args.filename, 'r') as f:
-    for line in f:
-        if "SCF ENDED" in line:
-            break
-        else:
-            output_content.append(line)
+    if len(output_content):
+        bg_val, bg_type = get_bandgap(output_content)
+        bg_print = "{:.5f}".format(bg_val)
+        if (not args.no_type):
+            bg_print += "     {:15s}".format(bg_type)
+        print(bg_print)
+    else:
+        print("No output detected.")
 
-if len(output_content):
-    bg_val, bg_type = get_bandgap(output_content)
-    bg_print = "{:.5f}".format(bg_val)
-    if (not args.no_type):
-        bg_print += "     {:15s}".format(bg_type)
-    print(bg_print)
-else:
-    print("No output detected.")
+
+if __name__ == "__main__":
+    main()
