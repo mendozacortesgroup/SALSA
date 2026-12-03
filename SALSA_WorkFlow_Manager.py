@@ -47,6 +47,12 @@ PROPAGATE_TIMEOUT_S = 7200
 # that the raw sbatch output. The manager itself never submits anything.
 PROPAGATE_SUMMARY_PATTERN = re.compile(r"^Processed \d+ row\(s\); submitted (\d+) job\(s\).*$", re.M)
 SLURM_SUBMIT_PATTERN = re.compile(r"Submitted batch job \d+")
+# Exit statuses documented by propagate.py; any non-zero status is a failure.
+PROPAGATE_EXIT_MEANINGS = {
+    1: "a row failed or is stalled",
+    2: "bad arguments or project layout",
+    3: "nothing to do: the inventory is empty",
+}
 
 EXIT_OK = 0
 EXIT_STEP_FAILED = 1
@@ -620,6 +626,8 @@ class SALSAWorkflowManager:
             detail = f"propagate.py timed out after {PROPAGATE_TIMEOUT_S} s"
         elif rc != 0:
             detail = f"propagate.py exited with status {rc}"
+            if rc in PROPAGATE_EXIT_MEANINGS:
+                detail += f", {PROPAGATE_EXIT_MEANINGS[rc]}"
         else:
             detail = ""
         if detail:

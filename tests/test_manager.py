@@ -181,6 +181,13 @@ def test_propagate_failure_exits_nonzero(tmp_path):
     assert "propagate.py exited with status 4" in r.stdout
 
 
+def test_propagate_nothing_to_do_is_explained(tmp_path):
+    salsa = make_salsa(tmp_path, propagate_code=3)
+    r = run_manager(salsa, "demo\n1\nn\nn\ny\n")
+    assert r.returncode == 1
+    assert "status 3, nothing to do: the inventory is empty" in r.stdout
+
+
 # -------------------------------------------------------- partial overwrite
 # answers after the project name: 2 = partial overwrite, dataset 1, start step,
 # [first Stage 1 script], then the propagate question (blank = default)
