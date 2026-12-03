@@ -798,6 +798,11 @@ def new_project(salsa_dir, name, uspex_input_dir=None):
 
 
 def main(argv=None):
+    # Show progress immediately even when stdout is a pipe or a file (| tee, > log).
+    try:
+        sys.stdout.reconfigure(line_buffering=True)
+    except (AttributeError, ValueError):
+        pass
     args = parse_args(argv)
     try:
         salsa_dir = resolve_salsa_dir()
