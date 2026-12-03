@@ -1,0 +1,13 @@
+MPI startup(): Warning: I_MPI_PMI_LIBRARY will be ignored since the hydra process manager was found
+MPI startup(): Warning: I_MPI_PMI_LIBRARY will be ignored since the hydra process manager was found
+MPI startup(): Warning: I_MPI_PMI_LIBRARY will be ignored since the hydra process manager was found
+ *                               CRYSTAL23                                     *
+ EEEEEEEEEE INT_CALC TERMINATION  DATE 06 10 2026 TIME 21:19:08.2
+ == SCF ENDED - CONVERGENCE ON ENERGY      E(AU) -1.3652064656965E+04 CYCLES  16
+ INFORMATION **** DFTD3 ENERGY **** NORMAL TERMINATION OF DFTD3 MODULE
+                  4 AG   ( -1  0  0)     7.517     3.978    -0.000
+                 14 S    ( -1  0  0)     8.017     4.242     0.000
+                 13 S    (  0  0  0)     8.177     4.327    -0.000
+ EIGENVECTORS IN FORTRAN UNIT  8
+ TTTTTTTTTTTTTTTTTTTTTTTTTTTTTT END         TELAPSE      107.23 TCPU      104.01
+ EEEEEEEEEE TERMINATION  DATE 06 10 2026 TIME 21:20:51.5

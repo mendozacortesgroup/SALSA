@@ -1,0 +1,11 @@
+MPI startup(): Warning: I_MPI_PMI_LIBRARY will be ignored since the hydra process manager was found
+MPI startup(): Warning: I_MPI_PMI_LIBRARY will be ignored since the hydra process manager was found
+MPI startup(): Warning: I_MPI_PMI_LIBRARY will be ignored since the hydra process manager was found
+ *                               CRYSTAL23                                     *
+ == SCF ENDED - CONVERGENCE ON ENERGY      E(AU) -1.3652066424756E+04 CYCLES  19
+ ENTROPY       :       0.307772994581       8.374928955696         808.05788340
+ HEAT CAPACITY :       0.171426033914       4.664739533567         450.07898861
+
+ *******************************************************************************
+ TTTTTTTTTTTTTTTTTTTTTTTTTTTTTT END         TELAPSE     6980.47 TCPU     6943.20
+ EEEEEEEEEE TERMINATION  DATE 06 10 2026 TIME 23:17:12.6

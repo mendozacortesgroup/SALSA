@@ -451,3 +451,46 @@ def test_driver_scripts_are_executable(script):
                           capture_output=True, text=True).stdout.split()
     if mode:  # inside a git checkout: the committed mode must carry the bit too
         assert mode[0] == "100755", script
+
+
+CRYSTAL_OUT = FIXTURES / "crystal_out"
+
+
+def advance_to_crystal_step1(env):
+    """Run propagate.py until the single NEW_ROW has CRYSTAL Step 1 submitted."""
+    env.write_inventory([NEW_ROW])
+    assert env.run().returncode == 0
+    row = row0(env)
+    uspex_dir = Path(row["USPEX_directory"])
+    env.dequeue(1001)
+    shutil.copytree(USPEX_RESULTS, uspex_dir / "results1")
+    (uspex_dir / "USPEX_IS_DONE").write_text("")
+    result = env.run()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert row0(env)["status"] == "CRYSTAL(1_Submitted)"
+    env.dequeue(1002)
+    calc = row["calculation_name"]
+    return calc, env.project / "CRYSTAL" / calc
+
+
+def test_crystal_output_without_total_cpu_time_counts_as_done(tmp_path):
+    env = Env(tmp_path)
+    calc, crystal_dir = advance_to_crystal_step1(env)
+    shutil.copy(CRYSTAL_OUT / "sp_no_cpu_time.out", crystal_dir / "Step1_SP" / "{}.out".format(calc))
+    result = env.run()
+    assert result.returncode == 0, result.stdout + result.stderr
+    row = row0(env)
+    assert row["status"] == "CRYSTAL(2_Submitted)"
+    assert json.loads(row["CRYSTAL_status_by_step"]) == {"1": "DONE", "2": "Submitted"}
+
+
+def test_crystal_error_output_fails_the_row(tmp_path):
+    env = Env(tmp_path)
+    calc, crystal_dir = advance_to_crystal_step1(env)
+    text = (CRYSTAL_OUT / "sp_no_cpu_time.out").read_text()
+    (crystal_dir / "Step1_SP" / "{}.out".format(calc)).write_text(
+        " ERROR **** CHOLSK **** BASIS SET LINEARLY DEPENDENT\n" + text)
+    result = env.run()
+    assert result.returncode == propagate.EXIT_FAILED
+    assert row0(env)["status"] == "CRYSTAL(1_Error)"
+    assert len(env.sbatch_calls()) == 2

@@ -91,7 +91,8 @@ BOOLEAN_COLUMNS = {
 }
 STEP_DICT_COLUMNS = {"CRYSTAL_status_by_step", "CRYSTAL_directory_by_step"}
 
-CRYSTAL_FAILED_STATES = ("Files_Missing", "Timed_Out", "Nonexistant", "Stalled", "Halted")
+CRYSTAL_FAILED_STATES = ("Files_Missing", "Timed_Out", "Nonexistant", "Stalled", "Halted",
+                         "Error")
 
 
 class PropagateError(RuntimeError):

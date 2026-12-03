@@ -1,0 +1,17 @@
+MPI startup(): Warning: I_MPI_PMI_LIBRARY will be ignored since the hydra process manager was found
+MPI startup(): Warning: I_MPI_PMI_LIBRARY will be ignored since the hydra process manager was found
+MPI startup(): Warning: I_MPI_PMI_LIBRARY will be ignored since the hydra process manager was found
+ *                               CRYSTAL23                                     *
+ EEEEEEEEEE INT_CALC TERMINATION  DATE 24 01 2026 TIME 23:33:47.0
+ == SCF ENDED - CONVERGENCE ON ENERGY      E(AU) -5.1505422801948E+03 CYCLES  32
+ INFORMATION **** DFTD3 ENERGY **** NORMAL TERMINATION OF DFTD3 MODULE
+ EEEEEEEEEE SCF TERMINATION  DATE 24 01 2026 TIME 23:44:46.0
+ == SCF ENDED - CONVERGENCE ON ENERGY      E(AU) -5.1505422801990E+03 CYCLES  20
+ ERROR ON BORN TENSORS:  2.495893361408541E-002
+ EEEEEEEEEE TERMINATION  DATE 25 01 2026 TIME 08:16:14.7
+NODE   27 CPU TIME =     31291.027
+NODE   28 CPU TIME =     31301.925
+NODE   29 CPU TIME =     31291.944
+NODE   30 CPU TIME =     31295.137
+NODE   31 CPU TIME =     31300.321
+    TOTAL CPU TIME =   1001315.511

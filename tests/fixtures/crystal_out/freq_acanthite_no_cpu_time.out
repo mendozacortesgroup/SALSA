@@ -1,0 +1,10 @@
+MPI startup(): Warning: I_MPI_PMI_LIBRARY will be ignored since the hydra process manager was found
+MPI startup(): Warning: I_MPI_PMI_LIBRARY will be ignored since the hydra process manager was found
+MPI startup(): Warning: I_MPI_PMI_LIBRARY will be ignored since the hydra process manager was found
+ *                               CRYSTAL23                                     *
+ ENTROPY       :       0.165684862748       4.508514323810         435.00554584
+ HEAT CAPACITY :       0.095627559745       2.602158191833         251.07012273
+
+ *******************************************************************************
+ TTTTTTTTTTTTTTTTTTTTTTTTTTTTTT END         TELAPSE     5925.22 TCPU     5787.18
+ EEEEEEEEEE TERMINATION  DATE 30 11 2026 TIME 22:56:04.8

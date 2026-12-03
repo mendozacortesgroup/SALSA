@@ -10,6 +10,11 @@ print_usage() {
 	echo "       CRYSTAL_status_check.sh -d directory_depth [-p parent_directory] [-k DONE_kw] [-o out_extension] [-s submission_extension] [-i in_extension]"
 	echo "       CRYSTAL_status_check.sh -h "
 	echo ""
+	echo "Statuses: DONE (normal termination: the final 'EEEEEEEEEE TERMINATION' line, or the -k"
+	echo "keyword, and no CRYSTAL error), Error ('ERROR **** ... ****' or 'SCF ENDED - TOO MANY"
+	echo "CYCLES' in the output), Timed_Out, Running, Stalled (no output change for 2 h),"
+	echo "Waiting (input and job script, no output yet), Files_Missing, Nonexistant."
+	echo ""
 }
 
 
@@ -24,7 +29,7 @@ print_help() {
 	printf "$help_fmt" "-f in_file"  "Single input file to check. If this flag is given, -d and -p flags are ignored."
 	printf "$help_fmt" "-d directory_depth"  "Directory depth at which to check all statuses."
 	printf "$help_fmt" "-p parent_directory" "Directory from which to search at some depth. Default is '.'."
-	printf "$help_fmt" "-k DONE_keyword"  "Keyword which, if found in an out file, indicates the status is DONE. Default is 'TOTAL CPU TIME'."
+	printf "$help_fmt" "-k DONE_keyword"  "Keyword which, if found in an out file, also indicates the status is DONE. Default is 'TOTAL CPU TIME'."
 	printf "$help_fmt" "-o out_extension"  "Extension of CRYSTAL out files. Default is '.out'."
 	printf "$help_fmt" "-s submission_extension"  "Extension of CRYSTAL submission files. Default is '.slurm'."
 	printf "$help_fmt" "-i in_extension"  "Extension of CRYSTAL input files. Default is '.d12'."
@@ -35,6 +40,13 @@ print_help() {
 
 # default flag values
 DONE_kw="TOTAL CPU TIME"
+# CRYSTAL ends every run that finishes normally with this line (intermediate
+# "EEEEEEEEEE INT_CALC TERMINATION" / "SCF TERMINATION" lines do not match).
+# "TOTAL CPU TIME" alone is not enough: some CRYSTAL23 builds never print it.
+normal_end_pattern='^ *EEEEEEEEEE TERMINATION'
+# CRYSTAL reports fatal errors as " ERROR **** <ROUTINE> **** <message>". Lines
+# such as "ERROR ON BORN TENSORS:" in a normal FREQ output do not match.
+error_pattern='ERROR \*\*\*\*|SCF ENDED - TOO MANY CYCLES'
 submission_extension=".slurm"
 out_extension=".out"
 in_extension=".d12"
@@ -107,7 +119,9 @@ CheckStatus () {
 		else
 			status="Waiting"
 		fi
-	elif grep -q -- "$DONE_kw" "$outfile"; then
+	elif grep -qE -- "$error_pattern" "$outfile"; then
+		status="Error"
+	elif grep -qE -- "$normal_end_pattern" "$outfile" || grep -q -- "$DONE_kw" "$outfile"; then
 		status="DONE"
 	else
 		timed_out_str="TIME LIMIT"
