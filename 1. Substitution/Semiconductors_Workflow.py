@@ -1,12 +1,21 @@
 #!/usr/bin/env python3
 
+"""Build the ion similar-environment count matrix and plot the log substitution matrix.
+
+Writes similar_env_count_matrix.npy and substitution_matrix_alpha.png to
+<project>/substitution_result/. Both are diagnostic outputs: Stage 2 reads only
+substitutions_textual.txt, which generate_substitutions_textual.py writes.
+"""
+
 import pandas as pd
 import numpy as np
 import re
 import os
+import sys
 import argparse
+import matplotlib
+matplotlib.use("Agg")  # file output only; works without a display
 import matplotlib.pyplot as plt
-from IPython.display import display
 
 def Semiconductors_Workflow(dataset_dir, project_dir):
     """
@@ -37,7 +46,7 @@ def Semiconductors_Workflow(dataset_dir, project_dir):
     icsd_db = refresh_icsd_db()
     n_icsd_compounds = len(icsd_db)
     print("{} compounds imported into icsd_db, such as:".format(n_icsd_compounds))
-    display(icsd_db.head())
+    print(icsd_db.head().to_string())
 
     def name_ion(element, charge):
         sign_string = "+" if charge >= 0 else "-"
@@ -277,9 +286,9 @@ def Semiconductors_Workflow(dataset_dir, project_dir):
     fig, ax = plt.subplots(figsize=(20,20))
     plt.colorbar(ax.imshow(substitution_matrix))
     print_spacing = 3
-    ax.set_xticks(range(0,250, print_spacing))
+    ax.set_xticks(range(0, n_observed_ions, print_spacing))
     ax.set_xticklabels(observed_ions[::print_spacing], rotation=90)
-    ax.set_yticks(range(0, 250, print_spacing))
+    ax.set_yticks(range(0, n_observed_ions, print_spacing))
     ax.set_yticklabels(observed_ions[::print_spacing])
     plot_save_path = os.path.join(substitution_result_dir, "substitution_matrix_alpha.png")
     plt.savefig(plot_save_path)
@@ -294,7 +303,15 @@ def main():
 
     args = parser.parse_args()
 
+    missing = [name for name in ("ICSD-compositions.csv", "Element_Charge_Dictionary.txt")
+               if not os.path.isfile(os.path.join(args.dataset, name))]
+    if missing:
+        print(f"Error: missing input file(s) in {args.dataset}: {', '.join(missing)}", file=sys.stderr)
+        return 1
+
+    os.makedirs(os.path.join(args.output, "substitution_result"), exist_ok=True)
     Semiconductors_Workflow(args.dataset, args.output)
+    return 0
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
