@@ -156,10 +156,18 @@ def test_noop_propagate_reports_nothing_submitted(tmp_path):
     r = run_manager(salsa, "demo\n1\nn\nn\ny\n")
     assert r.returncode == 0
     assert (salsa / "propagate_ran").read_text() == "-d demo"
-    assert "no cluster jobs were submitted" in r.stdout
+    assert "propagate.py did not report any job submissions" in r.stdout
+    assert "No cluster jobs were submitted" not in r.stdout
 
 
-def test_propagate_submissions_are_counted(tmp_path):
+def test_propagate_summary_line_is_reported(tmp_path):
+    salsa = make_salsa(tmp_path, propagate_body='print("Processed 2 row(s); submitted 3 job(s).")')
+    r = run_manager(salsa, "demo\n1\nn\nn\ny\n")
+    assert r.returncode == 0
+    assert "propagate.py reports: Processed 2 row(s); submitted 3 job(s)." in r.stdout
+
+
+def test_raw_sbatch_lines_are_counted(tmp_path):
     salsa = make_salsa(tmp_path, propagate_body='print("Submitted batch job 12345")')
     r = run_manager(salsa, "demo\n1\nn\nn\ny\n")
     assert r.returncode == 0

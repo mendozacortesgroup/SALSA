@@ -43,6 +43,9 @@ PROJECT_SUBDIRS = [
 
 STEP_TIMEOUT_S = 3600
 PROPAGATE_TIMEOUT_S = 7200
+# How propagate.py reports submissions: its closing summary line, or failing
+# that the raw sbatch output. The manager itself never submits anything.
+PROPAGATE_SUMMARY_PATTERN = re.compile(r"^Processed \d+ row\(s\); submitted (\d+) job\(s\).*$", re.M)
 SLURM_SUBMIT_PATTERN = re.compile(r"Submitted batch job \d+")
 
 EXIT_OK = 0
@@ -175,7 +178,7 @@ class SALSAWorkflowManager:
 
         # (step label, status, detail); status is "ok", "failed" or "not run"
         self.results = []
-        self.slurm_submissions_seen = 0
+        self.propagate_report = None  # submission report from propagate.py output
 
     # ------------------------------------------------------------------ io
     def ask(self, prompt):
@@ -199,8 +202,8 @@ class SALSAWorkflowManager:
         self.results.append((step, status, detail))
         self.log_message(f"{step}: {status}" + (f" ({detail})" if detail else ""), print_to_console=False)
 
-    def run_command(self, cmd, cwd, timeout):
-        """Run cmd, echoing its combined output to the console and the project log.
+    def run_command(self, cmd, cwd, timeout, log_output=True):
+        """Run cmd, echoing its combined output to the console (and the project log).
 
         Returns (returncode, output); returncode is None if the command timed out.
         """
@@ -219,7 +222,7 @@ class SALSAWorkflowManager:
         timer = threading.Timer(timeout, _kill)
         timer.start()
         lines = []
-        log = open(self.log_file, "a") if self.log_file else None
+        log = open(self.log_file, "a") if (self.log_file and log_output) else None
         try:
             for line in proc.stdout:
                 sys.stdout.write(line)
@@ -605,11 +608,13 @@ class SALSAWorkflowManager:
 
         self.log_message(f"Running propagate.py -d {self.project_name}")
         try:
+            # propagate.py appends its own output to the project log
             rc, output = self.run_command([sys.executable, propagate_script, '-d', self.project_name],
-                                          cwd=self.salsa_dir, timeout=PROPAGATE_TIMEOUT_S)
+                                          cwd=self.salsa_dir, timeout=PROPAGATE_TIMEOUT_S,
+                                          log_output=False)
         except OSError as e:
             rc, output = 1, f"could not start propagate.py: {e}"
-        self.slurm_submissions_seen = len(SLURM_SUBMIT_PATTERN.findall(output))
+        self.propagate_report = self.submission_report(output)
 
         if rc is None:
             detail = f"propagate.py timed out after {PROPAGATE_TIMEOUT_S} s"
@@ -625,6 +630,20 @@ class SALSAWorkflowManager:
         self.log_message("propagate.py exited with status 0")
         self.record("Stages 3-4 propagate.py", "ok")
         return True
+
+    @staticmethod
+    def submission_report(output):
+        """One honest sentence about submissions, based only on what propagate.py printed."""
+        summaries = PROPAGATE_SUMMARY_PATTERN.findall(output)
+        if summaries:
+            line = PROPAGATE_SUMMARY_PATTERN.search(output).group(0).strip()
+            return f"propagate.py reports: {line}"
+        n_sbatch = len(SLURM_SUBMIT_PATTERN.findall(output))
+        if n_sbatch:
+            return (f"propagate.py printed {n_sbatch} 'Submitted batch job' line(s); "
+                    "check them with squeue.")
+        return ("propagate.py did not report any job submissions (its output has no "
+                "'submitted N job(s)' summary). The manager itself submits nothing.")
 
     def setup_calculation_templates(self):
         """Copy the default USPEX and CRYSTAL inputs into the project if its template dirs are empty"""
@@ -652,16 +671,10 @@ class SALSAWorkflowManager:
             print(line)
             self.log_message(f"Summary: {line.strip()}", print_to_console=False)
 
-        ran_propagate = any(step.startswith("Stages 3-4") and status != "not run"
-                            for step, status, _ in self.results)
-        if not ran_propagate:
+        if self.propagate_report is None:
             jobs = "No cluster jobs were submitted: propagate.py was not run."
-        elif self.slurm_submissions_seen:
-            jobs = (f"propagate.py printed {self.slurm_submissions_seen} 'Submitted batch job' line(s); "
-                    "check them with squeue.")
         else:
-            jobs = ("propagate.py printed no 'Submitted batch job' line, so as far as this manager "
-                    "can tell no cluster jobs were submitted. See its output above.")
+            jobs = self.propagate_report
         print(jobs)
         self.log_message(jobs, print_to_console=False)
 
