@@ -1,0 +1,5 @@
+# Runtime dependencies plus the test runner. Python 3.10-3.12.
+#   pip install -r requirements-dev.txt
+#   python -m pytest tests -q
+-r requirements.txt
+pytest>=8,<10
