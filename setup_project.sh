@@ -91,7 +91,7 @@ PYTHON="${PYTHON:-python3}"
 if [[ "$quiet" == true ]]; then
 	"$PYTHON" "$SALSA_DIR/SALSA_WorkFlow_Manager.py" "${manager_args[@]}" > /dev/null
 else
+	# The manager prints where the project and its log are; the banner goes to
+	# the log only.
 	"$PYTHON" "$SALSA_DIR/SALSA_WorkFlow_Manager.py" "${manager_args[@]}"
-	echo "Project log printout:"
-	cat "$SALSA_DIR/Projects/$project_name/log"
 fi

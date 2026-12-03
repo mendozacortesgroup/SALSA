@@ -125,3 +125,14 @@ def test_layout_identical_from_manager_and_setup_project(tmp_path):
         assert (p / "inventory.csv").read_text() == header
         assert (p / "template_inventory.csv").read_text() == header
         assert (p / "log").read_text().startswith(f"SALSA project log for {name}\n")
+
+
+def test_setup_project_output_is_short(tmp_path):
+    checkout = copy_checkout(tmp_path / "salsa")
+    r = setup_project(checkout, "demo", salsa_dir=checkout)
+    assert r.returncode == 0, r.stderr
+    assert len(r.stdout.splitlines()) <= 5, r.stdout
+    assert "Project created at" in r.stdout
+    banner = (REPO / "banner.txt").read_text()
+    assert banner.strip() and banner.splitlines()[3] not in r.stdout
+    assert banner in (checkout / "Projects" / "demo" / "log").read_text()

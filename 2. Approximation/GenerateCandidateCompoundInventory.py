@@ -45,7 +45,8 @@ def compile_substitution_correlations(reference_path):
     return correlation_dictionary
 
 
-def GenerateCandidateCompoundInventory(dataset_dir, project_dir, substitutions_path=None, template_path=None):
+def GenerateCandidateCompoundInventory(dataset_dir, project_dir, substitutions_path=None, template_path=None,
+                                       verbose=False):
     """
     Generate candidate compound inventory for SALSA workflow
     """
@@ -376,13 +377,13 @@ def GenerateCandidateCompoundInventory(dataset_dir, project_dir, substitutions_p
                                 sub_partner_absent_in_other_compound = False
                     if sub_partner_absent_in_other_compound:
                         comp_partners_forbidden_by_sub_matrix = True
-            if comp_partners_forbidden_by_sub_matrix and verbose:
-                print("No interpolation between {} and {}".format(*comps))
+            if comp_partners_forbidden_by_sub_matrix:
+                if verbose:
+                    print("No interpolation between {} and {}".format(*comps))
             else:
                 n_pairings_allowed_by_sub_matrix += 1
                 allowed_pairs.append(comps)
-        if verbose:
-            print( "{} / {} interpolation pairings are allowed by substitution probability matrix".format(n_pairings_allowed_by_sub_matrix, len(pairs)))
+        print( "{} / {} interpolation pairings are allowed by substitution probability matrix".format(n_pairings_allowed_by_sub_matrix, len(pairs)))
         return allowed_pairs
 
     def count_quaternary_constrained_max_atoms(n_atoms_a, n_atoms_b, N_atoms_max, verbosity=2):
@@ -639,7 +640,7 @@ def GenerateCandidateCompoundInventory(dataset_dir, project_dir, substitutions_p
     # Determine a list of compound pairings allowed by a substitution probability matrix
     substitution_correlation_dictionary = compile_substitution_correlations(substitution_correlations_path)
     all_possible_pairings = [*itertools.combinations(initial_compound_name_list, r=2)]
-    interpolation_allowed_pairings = filter_pairings_by_substitutability(all_possible_pairings, initial_compounds_df, substitution_correlation_dictionary, correlation_threshold = 1)
+    interpolation_allowed_pairings = filter_pairings_by_substitutability(all_possible_pairings, initial_compounds_df, substitution_correlation_dictionary, correlation_threshold = 1, verbose=verbose)
 
     max_unitcell_size=20
     candidate_compounds_df,_=find_possible_interpolated_candidate_compounds(interpolation_allowed_pairings, initial_compounds_df, max_unitcell_size, return_duplicates=False)
@@ -686,6 +687,8 @@ def main():
     parser.add_argument('--template', default=None,
                         help="Inventory whose header defines the output columns "
                              "(default: <output>/template_inventory.csv, else data/template_inventory.csv)")
+    parser.add_argument('--verbose', action='store_true',
+                        help="Also list every compound pair the substitution table rules out")
 
     args = parser.parse_args()
 
@@ -708,7 +711,7 @@ def main():
             print("Run Stage 1 first, or pass --substitutions.", file=sys.stderr)
         return 1
 
-    GenerateCandidateCompoundInventory(args.dataset, args.output, substitutions, template)
+    GenerateCandidateCompoundInventory(args.dataset, args.output, substitutions, template, verbose=args.verbose)
     return 0
 
 if __name__ == "__main__":

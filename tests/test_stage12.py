@@ -126,3 +126,20 @@ def test_stage2_with_2016_table_reproduces_published_count(tmp_path):
     inventory = tmp_path / "project" / "Approximation_result" / "new_candidate_compound_inventory.csv"
     with open(inventory, newline="") as f:
         assert sum(1 for _ in csv.reader(f)) - 1 == 1153
+
+
+def test_stage2_lists_ruled_out_pairs_only_with_verbose(tmp_path):
+    ds = small_dataset(tmp_path)
+    project = tmp_path / "project"
+    for script in STAGE1:
+        assert run_script(script, ds, project).returncode == 0
+    quiet = run_script(STAGE2, ds, project)
+    assert quiet.returncode == 0, quiet.stderr[-2000:]
+    inventory = project / "Approximation_result" / "new_candidate_compound_inventory.csv"
+    quiet_rows = inventory.read_text()
+    loud = run_script(STAGE2, ds, project, "--verbose")
+    assert loud.returncode == 0
+    assert "No interpolation between" not in quiet.stdout
+    assert "No interpolation between" in loud.stdout
+    assert "interpolation pairings are allowed" in quiet.stdout
+    assert inventory.read_text() == quiet_rows

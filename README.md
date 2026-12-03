@@ -64,7 +64,7 @@ to answer the questions interactively, and `--help` for the options.
 ├── propagate.py                # Stages 3-4 driver
 ├── setup_env.sh                # writes SALSA_DIR / VASP_PP_PATH to ~/.bashrc
 ├── setup_project.sh            # creates a project without running anything
-├── requirements.txt, requirements-dev.txt
+├── requirements.txt, requirements-dev.txt, pytest.ini
 └── CITATION.cff, CHANGELOG.md, LICENSE, banner.txt
 ```
 
@@ -187,7 +187,8 @@ substitute for each other more often than the average pair. See
 | `new_candidate_compound_inventory.csv` | the compounds in the target window, in inventory format; the manager copies it to `inventory.csv` |
 
 A pair of known compounds is interpolated only if each ion of one has a
-partner in the other with `alpha_AB >= 1` (or occurs in both). Properties are
+partner in the other with `alpha_AB >= 1` (or occurs in both); `--verbose`
+lists every pair this rules out. Properties are
 interpolated linearly in the parents' atom fractions. The inventory columns
 are described in [docs/stages_1_2.md](docs/stages_1_2.md#inventory-columns-written-by-stage-2).
 
