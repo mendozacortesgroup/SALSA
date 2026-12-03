@@ -87,7 +87,9 @@ they live in, which is all Stages 1-2 need. To set it permanently (and
 
 It writes a marked block to `~/.bashrc` (or to `$RC_FILE`), replaces that
 block on later runs instead of adding another, and keeps a symlinked rc file a
-symlink.
+symlink. Before changing the file it saves the previous version as
+`~/.bashrc.salsa-backup-<date>-<time>`; if the file has a start marker without
+its end marker (or repeated markers) it changes nothing and says so.
 
 **Creating a project without running anything:**
 

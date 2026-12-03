@@ -6,7 +6,9 @@
 #   ./setup_env.sh --print              # show the block, change nothing
 #
 # Appends a marked block to ~/.bashrc. Re-running replaces that block rather
-# than adding a duplicate, so it is safe to run as often as you like. Set
+# than adding a duplicate, so it is safe to run as often as you like. Before
+# changing the file it saves a copy as ~/.bashrc.salsa-backup-<date>-<time>,
+# and it refuses to touch a file whose SALSA markers do not pair up. Set
 # RC_FILE to write somewhere other than ~/.bashrc. A symlinked rc file stays a
 # symlink: the file it points to is rewritten in place.
 
@@ -74,17 +76,35 @@ if [[ $PRINT_ONLY -eq 1 ]]; then
     exit 0
 fi
 
-# Remove any previous SALSA block, then append the current one. The new
-# content is built in a temporary file and written back through the existing
-# path with cat, which keeps a symlinked rc file a symlink and keeps the
-# target's inode and permissions (sed -i would replace either with a new file).
+# Remove any previous SALSA block, then append the current one. Markers are
+# matched ignoring surrounding whitespace (and a DOS line ending). A block is
+# replaced only when there is exactly one start and one end marker, in that
+# order; anything else (e.g. a start marker whose end was deleted by hand)
+# stops the script before the rc file is touched, because deleting "from the
+# start marker on" would delete the rest of the file.
+START_RE='^[ \t]*# >>> SALSA environment >>>[ \t\r]*$'
+END_RE='^[ \t]*# <<< SALSA environment <<<[ \t\r]*$'
 TMP="$(mktemp)"
-trap 'rm -f "$TMP"' EXIT
-if grep -q '^# >>> SALSA environment >>>' "$RC" 2>/dev/null; then
-    sed '/^# >>> SALSA environment >>>$/,/^# <<< SALSA environment <<<$/d' "$RC" > "$TMP"
-    echo "Replaced the existing SALSA block in $RC"
+trap 'rm -f "$TMP" "$TMP.trim"' EXIT
+if [[ -e "$RC" ]]; then
+    markers="$(awk -v s="$START_RE" -v e="$END_RE" '
+        $0 ~ s { printf "S%d ", NR } $0 ~ e { printf "E%d ", NR }' "$RC")"
+    read -r -a found <<< "$markers"
+    if [[ ${#found[@]} -eq 0 ]]; then
+        cat "$RC" > "$TMP"
+        echo "Adding a SALSA block to $RC"
+    elif [[ ${#found[@]} -eq 2 && ${found[0]} == S* && ${found[1]} == E* ]]; then
+        awk -v s="$START_RE" -v e="$END_RE" '
+            $0 ~ s { skip = 1 } !skip { print } skip && $0 ~ e { skip = 0 }' "$RC" > "$TMP"
+        echo "Replacing the existing SALSA block in $RC"
+    else
+        echo "ERROR: $RC has unmatched or repeated SALSA markers (line numbers: ${found[*]})." >&2
+        echo "       Expected one '# >>> SALSA environment >>>' line followed by one" >&2
+        echo "       '# <<< SALSA environment <<<' line. Fix the file by hand, then run" >&2
+        echo "       this script again. $RC was not changed." >&2
+        exit 1
+    fi
 else
-    [[ -e "$RC" ]] && cat "$RC" > "$TMP"
     echo "Adding a SALSA block to $RC"
 fi
 
@@ -96,7 +116,19 @@ if [[ -s "$TMP" ]]; then
     mv "$TMP.trim" "$TMP"
 fi
 printf '\n%s\n' "$BLOCK" >> "$TMP"
-cat "$TMP" > "$RC"
+
+if [[ -e "$RC" ]] && cmp -s "$TMP" "$RC"; then
+    echo "$RC already has this block; nothing changed."
+else
+    if [[ -e "$RC" ]]; then
+        BACKUP="$RC.salsa-backup-$(date +%Y%m%d-%H%M%S)"
+        cp -pL -- "$RC" "$BACKUP"
+        echo "Saved the previous version as $BACKUP"
+    fi
+    # Written back through the existing path with cat, which keeps a symlinked
+    # rc file a symlink and keeps the target's inode and permissions.
+    cat "$TMP" > "$RC"
+fi
 
 echo
 echo "  SALSA_DIR     = $SALSA_ROOT"

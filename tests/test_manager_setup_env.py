@@ -80,3 +80,51 @@ def test_setup_env_print_changes_nothing(tmp_path):
     assert r.returncode == 0
     assert "export SALSA_DIR=" in r.stdout
     assert not rc.exists()
+
+
+START = "# >>> SALSA environment >>>"
+END = "# <<< SALSA environment <<<"
+
+
+def backups(rc):
+    return sorted(rc.parent.glob(rc.name + ".salsa-backup-*"))
+
+
+def test_setup_env_refuses_a_start_marker_without_end(tmp_path):
+    checkout = copy_checkout(tmp_path / "salsa")
+    rc = tmp_path / "rc"
+    text = f"export A=1\n{START}\nexport SALSA_DIR='/old'\nexport KEEP_ME=1\nalias ll='ls -l'\n"
+    rc.write_text(text)
+    r = run(["bash", str(checkout / "setup_env.sh")], {"HOME": str(tmp_path), "RC_FILE": str(rc)})
+    assert r.returncode == 1
+    assert "unmatched or repeated SALSA markers" in r.stderr
+    assert rc.read_text() == text
+    assert backups(rc) == []
+
+
+def test_setup_env_refuses_repeated_or_reversed_markers(tmp_path):
+    checkout = copy_checkout(tmp_path / "salsa")
+    rc = tmp_path / "rc"
+    for text in [f"{END}\nx=1\n{START}\n", f"{START}\na\n{END}\n{START}\nb\n{END}\n", f"x\n{END}\n"]:
+        rc.write_text(text)
+        r = run(["bash", str(checkout / "setup_env.sh")], {"HOME": str(tmp_path), "RC_FILE": str(rc)})
+        assert r.returncode == 1, text
+        assert rc.read_text() == text
+
+
+def test_setup_env_matches_markers_with_trailing_space_and_backs_up(tmp_path):
+    checkout = copy_checkout(tmp_path / "salsa")
+    rc = tmp_path / "rc"
+    old = f"export A=1\n{START}  \nexport SALSA_DIR='/old'\n  {END}\t\nexport B=2\n"
+    rc.write_text(old)
+    env = {"HOME": str(tmp_path), "RC_FILE": str(rc)}
+    r = run(["bash", str(checkout / "setup_env.sh")], env)
+    assert r.returncode == 0, r.stderr
+    new = rc.read_text()
+    assert new.count("SALSA environment >>>") == 1 and new.count("SALSA environment <<<") == 1
+    assert "/old" not in new and "export A=1\n" in new and "export B=2\n" in new
+    assert sourced_value(rc, "SALSA_DIR") == str(checkout)
+    assert [b.read_text() for b in backups(rc)] == [old]
+    # unchanged on a second run: no new backup
+    r = run(["bash", str(checkout / "setup_env.sh")], env)
+    assert r.returncode == 0 and rc.read_text() == new and len(backups(rc)) == 1
