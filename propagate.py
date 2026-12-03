@@ -137,6 +137,17 @@ def str_to_dict(dict_string):
     return new_dict
 
 
+def composition_problem(composition):
+    """None if ``composition`` maps element symbols to positive integers,
+    otherwise what is wrong with it."""
+    for element, count in composition.items():
+        if not re.fullmatch(r"[A-Z][a-z]{0,2}", str(element)):
+            return "'{}' is not an element symbol".format(element)
+        if not isinstance(count, int) or isinstance(count, bool) or count <= 0:
+            return "the count of {} is '{}', not a positive integer".format(element, count)
+    return None
+
+
 def dict_to_str(a_dict):
     return "::".join("{}:{}".format(k, v) for k, v in a_dict.items())
 
@@ -603,6 +614,11 @@ class InventoryRow:
         if not composition:
             self.fail("no composition_dictionary; cannot set up USPEX",
                       status="Stalled because composition missing")
+            return False
+        problem = composition_problem(composition)
+        if problem:
+            self.fail("composition_dictionary '{}' is invalid: {}".format(dict_to_str(composition), problem),
+                      status="Stalled because composition invalid")
             return False
         missing = [el for el in composition if not (self.ctx.potcar_dir / "POTCAR_{}".format(el)).is_file()]
         if missing:

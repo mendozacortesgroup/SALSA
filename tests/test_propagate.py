@@ -510,3 +510,19 @@ def test_malformed_row_is_marked_and_the_others_still_run(tmp_path):
     assert "Broken: cannot read this inventory row" in result.stdout
     assert inv.iloc[1]["status"] == "USPEX(Submitted)"
     assert len(env.sbatch_calls()) == 1
+
+
+@pytest.mark.parametrize("composition", ["Ag:1.0::Br:1", "Ag:one::Br:1", "Ag:0::Br:1", "Ag:-1::Br:1",
+                                         "ag:1::Br:1"])
+def test_invalid_composition_fails_the_row_without_writing_uspex_input(tmp_path, composition):
+    env = Env(tmp_path)
+    good = dict(NEW_ROW, compound_name="AgBr", composition_dictionary="Ag:1::Br:1")
+    env.write_inventory([dict(NEW_ROW, compound_name="Bad", composition_dictionary=composition), good])
+    result = env.run()
+    assert result.returncode == propagate.EXIT_FAILED
+    inv = env.inventory()
+    assert inv.iloc[0]["status"] == "Stalled because composition invalid"
+    assert inv.iloc[0]["USPEX_directory"] == ""
+    assert "is invalid" in result.stdout
+    assert inv.iloc[1]["status"] == "USPEX(Submitted)"
+    assert len(env.sbatch_calls()) == 1
