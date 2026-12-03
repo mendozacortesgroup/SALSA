@@ -61,6 +61,12 @@ if [[ -z "$project_name" ]]; then
 	print_usage >&2
 	exit 1
 fi
+# The same rule as SALSA_WorkFlow_Manager.py: one folder name inside Projects/.
+if [[ ! "$project_name" =~ ^[A-Za-z0-9_][A-Za-z0-9._+-]{0,99}$ ]]; then
+	echo "ERROR: invalid project name '$project_name': use letters, digits, '_', '-', '.' and '+'" >&2
+	echo "       only, starting with a letter, digit or '_', at most 100 characters." >&2
+	exit 1
+fi
 
 if [[ -z "${SALSA_DIR:-}" ]]; then
 	SALSA_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

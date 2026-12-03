@@ -104,10 +104,13 @@ the same layout as the manager.
 
 `python SALSA_WorkFlow_Manager.py` asks for:
 
-1. a project name (no spaces or any of `/ \ : * ? " < > |`). If the project
+1. a project name: one folder name made of letters, digits, `_`, `-`, `.`
+   and `+`, starting with a letter, digit or `_` (the same rule applies to
+   `--new-project`, `setup_project.sh` and `propagate.py -d`). If the project
    exists you can overwrite it fully, partially (restart from a chosen Stage 1
    script, from Stage 2, or run `propagate.py` only), pick another name, or
-   cancel;
+   cancel. Full overwrite deletes only a real folder directly inside
+   `Projects/`; it refuses symbolic links and anything else;
 2. a dataset folder from `original_datasets/`;
 3. which steps to run: Stage 1, Stage 2, `propagate.py` (each defaults to no);
 4. only when Stage 2 runs without Stage 1 and the dataset ships a

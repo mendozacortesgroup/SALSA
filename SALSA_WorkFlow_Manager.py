@@ -147,6 +147,51 @@ def create_project_layout(salsa_dir, project_dir, uspex_input_dir=None):
     return log_file
 
 
+# A project name is one folder name inside Projects/: no path separators, no
+# "." or "..", nothing a shell would treat specially. setup_project.sh and
+# propagate.py apply the same rule.
+PROJECT_NAME_PATTERN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._+-]{0,99}")
+PROJECT_NAME_RULE = ("letters, digits, '_', '-', '.' and '+' only, starting with a letter, "
+                     "digit or '_', at most 100 characters")
+
+
+def project_name_error(name):
+    """None if ``name`` is a valid project name, otherwise the reason it is not."""
+    if not name:
+        return "the name is empty"
+    if name in (".", ".."):
+        return f"'{name}' is not a project name"
+    if "/" in name or "\\" in name or os.sep in name:
+        return "a project name is a single folder name, without '/' or '\\'"
+    if not PROJECT_NAME_PATTERN.fullmatch(name):
+        return f"use {PROJECT_NAME_RULE}"
+    return None
+
+
+class UnsafeDeletion(ValueError):
+    """Refused to delete a directory that is not a project inside Projects/."""
+
+
+def remove_project_dir(projects_dir, project_dir):
+    """Delete ``project_dir``, but only if it is a real directory directly inside
+    ``projects_dir`` (after resolving symbolic links) with a valid project name.
+    Raises UnsafeDeletion otherwise and deletes nothing."""
+    name = os.path.basename(project_dir)
+    reason = project_name_error(name)
+    if reason:
+        raise UnsafeDeletion(f"refusing to delete {project_dir}: {reason}")
+    if os.path.islink(project_dir):
+        raise UnsafeDeletion(f"refusing to delete {project_dir}: it is a symbolic link")
+    if not os.path.isdir(project_dir):
+        raise UnsafeDeletion(f"refusing to delete {project_dir}: not a directory")
+    real_projects = os.path.realpath(projects_dir)
+    real_target = os.path.realpath(project_dir)
+    if real_target == real_projects or os.path.dirname(real_target) != real_projects:
+        raise UnsafeDeletion(f"refusing to delete {project_dir}: it is not a folder directly "
+                             f"inside {real_projects}")
+    shutil.rmtree(real_target)
+
+
 def find_shipped_substitution_tables(dataset_path):
     """Precomputed substitution tables shipped inside a dataset directory."""
     if not dataset_path or not os.path.isdir(dataset_path):
@@ -269,9 +314,9 @@ class SALSAWorkflowManager:
                 print("Project name cannot be empty. Please try again.")
                 continue
 
-            invalid_chars = ['/', '\\', ':', '*', '?', '"', '<', '>', '|', ' ']
-            if any(char in self.project_name for char in invalid_chars):
-                print(f"Project name contains invalid characters: {invalid_chars}")
+            reason = project_name_error(self.project_name)
+            if reason:
+                print(f"Invalid project name '{self.project_name}': {reason}. Please try again.")
                 continue
 
             self.project_dir = os.path.join(self.projects_dir, self.project_name)
@@ -281,7 +326,11 @@ class SALSAWorkflowManager:
                 if choice == "retry":
                     continue
                 elif choice == "full_overwrite":
-                    shutil.rmtree(self.project_dir)
+                    try:
+                        remove_project_dir(self.projects_dir, self.project_dir)
+                    except UnsafeDeletion as e:
+                        print(f"Error: {e}. Nothing was deleted; choose another name.")
+                        continue
                     self._is_partial_overwrite = False
                     break
                 elif choice == "partial_overwrite":
@@ -779,9 +828,9 @@ def parse_args(argv=None):
 
 def new_project(salsa_dir, name, uspex_input_dir=None):
     """Non-interactive project creation. Returns the process exit status."""
-    invalid_chars = ['/', '\\', ':', '*', '?', '"', '<', '>', '|', ' ']
-    if not name or any(c in name for c in invalid_chars) or name in (".", ".."):
-        print(f"Error: invalid project name '{name}'", file=sys.stderr)
+    reason = project_name_error(name)
+    if reason:
+        print(f"Error: invalid project name '{name}': {reason}.", file=sys.stderr)
         return EXIT_STEP_FAILED
     project_dir = os.path.join(salsa_dir, "Projects", name)
     if os.path.exists(project_dir):

@@ -257,12 +257,22 @@ def default_salsa_dir():
     return Path(os.environ.get("SALSA_DIR") or Path(__file__).resolve().parent)
 
 
+# The project-name rule of SALSA_WorkFlow_Manager.py and setup_project.sh.
+PROJECT_NAME_PATTERN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._+-]{0,99}")
+
+
 def resolve_project_dir(project, salsa_dir=None):
     """'name' -> $SALSA_DIR/Projects/name (like setup_project.sh and the
-    workflow manager); an absolute or ./relative path is used as is."""
-    p = Path(project).expanduser()
-    if p.is_absolute() or project.startswith("."):
-        return p.resolve()
+    workflow manager); anything containing '/' (or absolute, or starting with
+    '~') is a path and used as is. A bare name must be a valid project name, so
+    '.' and '..' are rejected (write './' or '../' to mean a path)."""
+    if project.startswith("~") or "/" in project or os.sep in project:
+        return Path(project).expanduser().resolve()
+    if project in (".", "..") or not PROJECT_NAME_PATTERN.fullmatch(project):
+        raise PropagateError(
+            "invalid project name '{}': use letters, digits, '_', '-', '.' and '+' only, "
+            "starting with a letter, digit or '_' (or give a path such as ./{})".format(
+                project, project))
     return Path(salsa_dir or default_salsa_dir()) / "Projects" / project
 
 
@@ -975,7 +985,11 @@ def build_parser():
 
 def run(args):
     salsa_dir = default_salsa_dir()
-    project_dir = resolve_project_dir(args.project_directory, salsa_dir)
+    try:
+        project_dir = resolve_project_dir(args.project_directory, salsa_dir)
+    except PropagateError as exc:
+        print("ERROR: {}".format(exc), file=sys.stderr)
+        return EXIT_USAGE
     if not project_dir.is_dir():
         print("ERROR: project directory {} does not exist (create it with "
               "SALSA_WorkFlow_Manager.py or setup_project.sh).".format(project_dir), file=sys.stderr)
@@ -1046,10 +1060,13 @@ def run(args):
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
-    project_dir = resolve_project_dir(args.project_directory)
+    try:
+        project_dir = resolve_project_dir(args.project_directory)
+    except PropagateError:
+        project_dir = None  # run() reports it
     logfile = None
     saved = sys.stdout, sys.stderr
-    if project_dir.is_dir():
+    if project_dir is not None and project_dir.is_dir():
         logfile = open(project_dir / "log", "a")
         logfile.write("\n=== propagate.py {}{} ===\n".format(get_time(), " (dry run)" if args.dry_run else ""))
         sys.stdout, sys.stderr = Tee(saved[0], logfile), Tee(saved[1], logfile)
