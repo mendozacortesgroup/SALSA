@@ -286,3 +286,32 @@ def test_no_answer_to_the_limit_question_runs_nothing(tmp_path):
     r = run_manager(salsa, "demo\n2\n1\n3\n")
     assert r.returncode == 2
     assert not (salsa / "propagate_ran").exists()
+
+
+# ------------------------------------------- re-running Stage 2 keeps job state
+def test_rerunning_stage2_keeps_started_rows(tmp_path):
+    import csv as _csv
+    salsa = make_salsa(tmp_path)
+    assert run_manager(salsa, "demo\n1\nn\ny\nn\n").returncode == 0  # Stage 2: Ag2S, AgBr
+    inv = project(salsa) / "inventory.csv"
+    old = ("compound_name,index,compound_ID,status,USPEX_directory,USPEX_SLURM_job_ID\n"
+           "Ag2S,,abcde,USPEX(Submitted),/x/USPEX/Ag2S_abcde,1234\n"
+           "AgBr,,,,,\n"
+           "CuCl,,fghij,CRYSTAL(1_Submitted),/x/USPEX/CuCl_fghij,\n")
+    inv.write_text(old)
+    r = run_manager(salsa, "demo\n2\n1\n2\nn\n")  # partial overwrite: Stage 2 again
+    assert r.returncode == 0, r.stdout + r.stderr
+    with open(inv, newline="") as f:
+        rows = {row["compound_name"]: row for row in _csv.DictReader(f)}
+    assert set(rows) == {"Ag2S", "AgBr", "CuCl"}
+    assert rows["Ag2S"]["USPEX_SLURM_job_ID"] == "1234" and rows["Ag2S"]["compound_ID"] == "abcde"
+    assert rows["Ag2S"]["status"] == "USPEX(Submitted)"
+    assert rows["AgBr"]["status"] == ""
+    assert rows["CuCl"]["status"] == "CRYSTAL(1_Submitted)"  # no longer a candidate, still tracked
+    # one backup per Stage 2 run (the first one is of the header-only inventory)
+    backups = sorted((project(salsa) / "inventory_backups").glob("inventory_*.csv"))
+    assert len(backups) == 2 and [b.read_text() for b in backups].count(old) == 1
+
+    r = run_manager(salsa, "demo\n2\n1\n2\nn\n")
+    assert r.returncode == 0
+    assert len(list((project(salsa) / "inventory_backups").glob("inventory_*.csv"))) == 3

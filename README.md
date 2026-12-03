@@ -134,7 +134,7 @@ Both the manager and `setup_project.sh` create:
 | Path | Contents |
 |---|---|
 | `log` | timestamped project log |
-| `inventory.csv` | header only at first; replaced by the Stage 2 candidates (the previous file is kept as `inventory_backup.csv`); read and updated by `propagate.py` |
+| `inventory.csv` | header only at first; replaced by the Stage 2 candidates, read and updated by `propagate.py`. Re-running Stage 2 keeps the USPEX/CRYSTAL state of rows `propagate.py` has started (matched by `compound_name`; started rows that are no longer candidates stay at the end), and every previous version is kept in `inventory_backups/inventory_<date>-<time>.csv` |
 | `template_inventory.csv` | header only; its columns define the inventory |
 | `substitution_result/` | Stage 1 outputs |
 | `Approximation_result/` | Stage 2 outputs |

@@ -197,6 +197,75 @@ def remove_project_dir(projects_dir, project_dir):
     shutil.rmtree(real_target)
 
 
+# A row whose any of these columns is filled has been worked on by propagate.py.
+TRACKING_COLUMNS = ("compound_ID", "calculation_name", "status", "USPEX_directory",
+                    "USPEX_SLURM_job_ID", "CRYSTAL_directory", "CRYSTAL_SLURM_job_ID")
+
+
+def read_csv_rows(path):
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        reader = csv.DictReader(f)
+        return list(reader.fieldnames or []), list(reader)
+
+
+def write_csv_atomically(path, fields, rows):
+    tmp = path + ".tmp"
+    with open(tmp, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({k: (row.get(k) or "") for k in fields})
+    os.replace(tmp, path)
+
+
+def backup_inventory(project_dir):
+    """Copy inventory.csv to inventory_backups/inventory_<date>-<time>.csv
+    (every generation is kept). Returns the backup path."""
+    backup_dir = os.path.join(project_dir, "inventory_backups")
+    os.makedirs(backup_dir, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup = os.path.join(backup_dir, f"inventory_{stamp}.csv")
+    n = 1
+    while os.path.exists(backup):
+        n += 1
+        backup = os.path.join(backup_dir, f"inventory_{stamp}_{n}.csv")
+    shutil.copy2(os.path.join(project_dir, "inventory.csv"), backup)
+    return backup
+
+
+def merge_candidates(inventory_file, candidate_file):
+    """New Stage 2 candidates plus the state of rows already started.
+
+    A candidate whose compound_name matches a started row of the old
+    inventory gets that row's values in every column the candidate leaves
+    empty (job IDs, directories, status, ...). Started rows that are no longer
+    candidates are kept at the end, so their jobs stay tracked. Returns
+    (fields, rows, n_rows, carried, kept), or fields=None when no old row was
+    started (the candidates then replace the inventory unchanged)."""
+    old_fields, old_rows = read_csv_rows(inventory_file)
+    started = [r for r in old_rows if any((r.get(c) or "").strip() for c in TRACKING_COLUMNS)]
+    if not started:
+        return None, None, 0, 0, 0
+    new_fields, new_rows = read_csv_rows(candidate_file)
+    fields = new_fields + [c for c in old_fields if c not in new_fields]
+    by_name = {}
+    for r in started:
+        by_name.setdefault(r.get("compound_name", ""), r)
+    used, carried = set(), 0
+    for row in new_rows:
+        old = by_name.get(row.get("compound_name", ""))
+        if old is None or id(old) in used:
+            continue
+        used.add(id(old))
+        carried += 1
+        for col in old_fields:
+            if not (row.get(col) or "").strip() and (old.get(col) or "").strip():
+                row[col] = old[col]
+    leftovers = [r for r in started if id(r) not in used]
+    rows = new_rows + leftovers
+    return fields, rows, len(rows), carried, len(leftovers)
+
+
 def find_shipped_substitution_tables(dataset_path):
     """Precomputed substitution tables shipped inside a dataset directory."""
     if not dataset_path or not os.path.isdir(dataset_path):
@@ -621,7 +690,8 @@ class SALSAWorkflowManager:
         return ok
 
     def update_inventory_with_candidates(self):
-        """Replace inventory.csv with the Stage 2 candidates. Returns (ok, detail)."""
+        """Replace inventory.csv with the Stage 2 candidates, carrying over the
+        job state of rows propagate.py has already worked on. Returns (ok, detail)."""
         candidate_file = os.path.join(self.project_dir, "Approximation_result",
                                       "new_candidate_compound_inventory.csv")
         main_inventory_file = os.path.join(self.project_dir, "inventory.csv")
@@ -631,20 +701,30 @@ class SALSAWorkflowManager:
             self.log_message(f"FAILED: {detail}; inventory.csv unchanged")
             return False, detail
         try:
+            carried = kept = 0
             if os.path.exists(main_inventory_file):
-                shutil.copy2(main_inventory_file, os.path.join(self.project_dir, "inventory_backup.csv"))
-                self.log_message("Backed up existing inventory to inventory_backup.csv")
-            shutil.copy2(candidate_file, main_inventory_file)
-            with open(main_inventory_file, newline="") as f:
-                n_rows = max(sum(1 for _ in f) - 1, 0)
-        except OSError as e:
+                backup = backup_inventory(self.project_dir)
+                self.log_message(f"Backed up the existing inventory to {os.path.relpath(backup, self.project_dir)}")
+                fields, rows, n_rows, carried, kept = merge_candidates(main_inventory_file, candidate_file)
+            else:
+                fields = None
+            if fields is None:  # nothing tracked yet: the candidates as written by Stage 2
+                shutil.copy2(candidate_file, main_inventory_file)
+                with open(main_inventory_file, newline="") as f:
+                    n_rows = max(sum(1 for _ in f) - 1, 0)
+            else:
+                write_csv_atomically(main_inventory_file, fields, rows)
+        except (OSError, csv.Error) as e:
             detail = f"could not update inventory.csv: {e}"
             self.log_message(f"FAILED: {detail}")
             return False, detail
 
-        self.log_message(f"Updated inventory.csv with {n_rows} candidate compounds")
-        print(f"✓ Updated inventory.csv with {n_rows} candidate compounds")
-        return True, f"{n_rows} candidates in inventory.csv"
+        self.log_message(f"Updated inventory.csv with {n_rows} rows")
+        if carried or kept:
+            self.log_message(f"Kept the USPEX/CRYSTAL state of {carried} candidate(s) already started, "
+                             f"and {kept} started row(s) that are no longer Stage 2 candidates")
+        print(f"✓ Updated inventory.csv with {n_rows} rows")
+        return True, f"{n_rows} rows in inventory.csv"
 
     def run_propagate_step(self):
         """Run propagate.py -d <project>. Returns True if it exited with status 0."""
