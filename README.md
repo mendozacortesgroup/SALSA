@@ -227,6 +227,20 @@ python propagate.py -d my_project             # submit
 The manager runs `propagate.py -d <project>` when you answer `y` to the third
 question, and treats any non-zero exit status as a failure.
 
+A CRYSTAL step whose setup failed (no `.d12` input or job script in its
+folder) is set up again on the next run, as is a row whose CRYSTAL state is
+missing from `inventory.csv`. To start a row's CRYSTAL calculations over, for
+example after a CRYSTAL error or after changing `CRYSTAL/inputs`, run
+
+```sh
+python propagate.py -d my_project --reset-row <compound_ID>
+```
+
+It clears the row's CRYSTAL columns, renames its CRYSTAL folder to
+`<folder>.before-reset-<date>-<time>` (nothing is deleted), and sets CRYSTAL up
+again from the best USPEX structure. It refuses while the row's CRYSTAL job is
+still queued.
+
 Requirements, none of which ship with SALSA:
 
 - a Slurm cluster (`sbatch`, `squeue`; override with `SALSA_SUBMIT_CMD` and

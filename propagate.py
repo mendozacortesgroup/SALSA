@@ -5,6 +5,7 @@ Usage (from the SALSA directory, as SALSA_WorkFlow_Manager.py does):
 
     python propagate.py -d <project>            # $SALSA_DIR/Projects/<project>
     python propagate.py -d <project> --dry-run  # set up, submit nothing
+    python propagate.py -d <project> --reset-row <compound_ID>  # redo CRYSTAL for a row
 
 Each run reads <project>/inventory.csv, advances every row as far as it can
 without waiting for a job, and writes the state back to inventory.csv (after
@@ -19,6 +20,8 @@ Per row:
       CRYSTAL Step1 set up from <project>/CRYSTAL/inputs and submitted
   CRYSTAL step finished                  -> next step set up and submitted
   last CRYSTAL step finished             -> row DONE
+  CRYSTAL step without input deck or job script (its setup failed)
+                                         -> step set up again
 
 Paths (all may be overridden with environment variables):
   SALSA_DIR                    repository root (default: this file's folder)
@@ -794,9 +797,16 @@ class InventoryRow:
         step = self.CRYSTAL_current_step
         script = self.ctx.crystal_input_dir / "instantiate_Step{}.sh".format(step)
         step_dir = Path(self.CRYSTAL_current_step_directory)
+        # A retry after a failed setup: put back any template the step needs.
+        source = self.ctx.crystal_steps().get(step)
+        if source is not None and step_dir.is_dir():
+            for template in sorted(source.glob("template_*")):
+                if not (step_dir / template.name).exists():
+                    shutil.copy2(template, step_dir / template.name)
         result = run_script(script, [self.calculation_name, step_dir], step_dir, self.ctx.child_env())
         if result.returncode == 0 and (step_dir / "{}.d12".format(self.calculation_name)).is_file():
             self.CRYSTAL_status_by_step[step] = "Waiting"
+            self.stalled_in_CRYSTAL = False
             print("CRYSTAL Step {} of {} set up in {}".format(step, self.calculation_name, step_dir))
         else:
             self.CRYSTAL_status_by_step[step] = "Stalled"
@@ -816,6 +826,16 @@ class InventoryRow:
     def format_CRYSTAL_status(self):
         return "{}_{}".format(self.CRYSTAL_current_step,
                               self.CRYSTAL_status_by_step[self.CRYSTAL_current_step])
+
+    def _step_needs_setup(self, step_dir):
+        """True if a step folder has no CRYSTAL output and lacks the input deck
+        or the job script, i.e. its setup failed or never ran."""
+        step_dir = Path(step_dir)
+        if not step_dir.is_dir() or (step_dir / "{}.out".format(self.calculation_name)).exists():
+            return False
+        has_deck = (step_dir / "{}.d12".format(self.calculation_name)).is_file()
+        has_script = (step_dir / self._crystal_submission_script(step_dir)).is_file()
+        return not (has_deck and has_script)
 
     def _crystal_submission_script(self, step_dir):
         named = "{}.slurm".format(self.calculation_name)
@@ -871,7 +891,8 @@ class InventoryRow:
             self.CRYSTAL_status_by_step[step] = status
             self.CRYSTAL_SLURM_job_ID = ""
             self.stalled_in_CRYSTAL = True
-            self.fail("CRYSTAL Step {} is {} (see {})".format(step, status, step_dir))
+            self.fail("CRYSTAL Step {} is {} (see {}; --reset-row {} sets CRYSTAL up afresh)".format(
+                step, status, step_dir, self.compound_ID))
         else:
             self.CRYSTAL_status_by_step[step] = "UNKNOWN"
             self.fail("unrecognized CRYSTAL status '{}'".format(status))
@@ -880,9 +901,25 @@ class InventoryRow:
     def propagate_CRYSTAL(self):
         by_step = self.get("CRYSTAL_status_by_step") or {}
         if not by_step or not self.get("CRYSTAL_current_step"):
-            self.fail("CRYSTAL state is incomplete in inventory.csv (no steps recorded)",
-                      status="Stalled because CRYSTAL state missing")
-            return
+            # No CRYSTAL state (e.g. the first setup failed, or it was cleared):
+            # set CRYSTAL up again from the saved best USPEX structure.
+            best = self.get("USPEX_best_structure")
+            job_id = self.get("CRYSTAL_SLURM_job_ID", "")
+            if job_id and self.ctx.scheduler.is_queued(job_id):
+                self.fail("CRYSTAL state is missing in inventory.csv but job {} is still queued; "
+                          "cancel it, then run again".format(job_id),
+                          status="Stalled because CRYSTAL state missing")
+                return
+            if not best or not os.path.isfile(best):
+                self.fail("CRYSTAL state is missing in inventory.csv and there is no best USPEX "
+                          "structure to set it up from", status="Stalled because CRYSTAL state missing")
+                return
+            print("{}: no CRYSTAL state recorded; setting CRYSTAL up from {}".format(
+                self.calculation_name, best))
+            self.setup_CRYSTAL(best)
+            if self.problem:
+                return
+            by_step = self.CRYSTAL_status_by_step
         for _ in range(2 * len(by_step) + 2):
             step = self.CRYSTAL_current_step
             state = by_step.get(step)
@@ -906,7 +943,10 @@ class InventoryRow:
                     self.fail("last CRYSTAL step finished but earlier steps did not: {}".format(by_step),
                               status="Stalled because CRYSTAL steps incomplete")
                 return
-            if state in ("Not_Started",):
+            if state == "Not_Started" or self._step_needs_setup(self.CRYSTAL_current_step_directory):
+                if state != "Not_Started":
+                    print("{}: CRYSTAL Step {} has no input deck or job script; setting it up again"
+                          .format(self.calculation_name, step))
                 self.setup_CRYSTAL_step()
                 if self.problem:
                     return
@@ -915,8 +955,9 @@ class InventoryRow:
                          and self.get("CRYSTAL_update_timestamp") == get_file_timestamp(step_dir))
             if self.get("stalled_in_CRYSTAL", False) and unchanged:
                 self.CRYSTAL_status_update_timestamp = get_time()
-                self.fail("CRYSTAL Step {} is stalled ({}) and nothing changed in {}".format(
-                    step, by_step.get(step), step_dir))
+                self.fail("CRYSTAL Step {} is stalled ({}) and nothing changed in {}; fix the cause "
+                          "and run again, or set CRYSTAL up afresh with --reset-row {}".format(
+                              step, by_step.get(step), step_dir, self.compound_ID))
                 return
             self.stalled_in_CRYSTAL = False
             self.propagate_CRYSTAL_step()
@@ -966,6 +1007,49 @@ def is_blank_row(series):
     return not any(str(v).strip() for k, v in series.items() if k != "index")
 
 
+CRYSTAL_STATE_COLUMNS = [c for c in STATE_COLUMNS if c.startswith("CRYSTAL_")] + [
+    "new_CRYSTAL_started", "stalled_in_CRYSTAL"]
+
+
+def find_rows(df, key):
+    """Indexes of the rows whose compound_ID or calculation_name is ``key``."""
+    return [idx for idx in df.index
+            if key and key in (df.at[idx, "compound_ID"], df.at[idx, "calculation_name"])]
+
+
+def reset_crystal_state(df, idx, scheduler):
+    """Clear one row's CRYSTAL state so the next pass sets CRYSTAL up again
+    from the row's best USPEX structure. The old CRYSTAL folder is renamed,
+    never deleted. Returns a message; raises PropagateError if the row cannot
+    be reset."""
+    name = df.at[idx, "calculation_name"] or df.at[idx, "compound_name"]
+    uspex_done = _bool_from_str(df.at[idx, "USPEX_done"]) or df.at[idx, "USPEX_status"] == "DONE"
+    if not (uspex_done and df.at[idx, "USPEX_directory"]):
+        raise PropagateError("{} has no finished USPEX run; there is no CRYSTAL state to reset".format(name))
+    job_id = df.at[idx, "CRYSTAL_SLURM_job_ID"]
+    if job_id and scheduler.is_queued(job_id):
+        raise PropagateError("{}: CRYSTAL job {} is still queued or running; cancel it (scancel {}) "
+                             "before resetting".format(name, job_id, job_id))
+    moved = ""
+    crystal_dir = df.at[idx, "CRYSTAL_directory"]
+    if crystal_dir and os.path.isdir(crystal_dir):
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        target = "{}.before-reset-{}".format(crystal_dir.rstrip("/"), stamp)
+        n = 1
+        while os.path.exists(target):
+            n += 1
+            target = "{}.before-reset-{}-{}".format(crystal_dir.rstrip("/"), stamp, n)
+        os.rename(crystal_dir, target)
+        moved = "; the old CRYSTAL folder is now {}".format(target)
+    for col in CRYSTAL_STATE_COLUMNS:
+        df.at[idx, col] = ""
+    df.at[idx, "USPEX_status"] = "DONE"
+    df.at[idx, "status"] = "USPEX(DONE)"
+    df.at[idx, "row_last_updated"] = get_time()
+    return "{}: CRYSTAL state cleared; CRYSTAL will be set up again from the best USPEX " \
+           "structure{}".format(name, moved)
+
+
 LOCK_NAME = ".propagate.lock"
 
 
@@ -994,6 +1078,11 @@ def build_parser():
                         help="Project name (resolved as $SALSA_DIR/Projects/<name>) or a path")
     parser.add_argument("--dry-run", action="store_true",
                         help="Set everything up but submit nothing; print what would be submitted")
+    parser.add_argument("--reset-row", metavar="ID", action="append", default=[],
+                        help="Clear the CRYSTAL state of the row with this compound_ID (or "
+                             "calculation_name) and set CRYSTAL up again from its best USPEX "
+                             "structure; the old CRYSTAL folder is renamed, not deleted. Repeat "
+                             "or separate IDs with commas")
     parser.add_argument("--allow-example-rows", action="store_true",
                         help="Also process the example rows shipped in the v1.0.0 template "
                              "inventory (Ag4Br2S 'xta0x' and Ag)")
@@ -1023,6 +1112,19 @@ def run(args):
         return EXIT_FAILED
 
     df = read_inventory(ctx.inventory_path)
+    reset_keys = [k.strip() for value in args.reset_row for k in value.split(",") if k.strip()]
+    for key in reset_keys:
+        matches = find_rows(df, key)
+        if len(matches) != 1:
+            print("ERROR: --reset-row {}: {} rows have this compound_ID or calculation_name".format(
+                key, len(matches) or "no"), file=sys.stderr)
+            return EXIT_USAGE
+        try:
+            print(reset_crystal_state(df, matches[0], ctx.scheduler))
+        except (PropagateError, OSError) as exc:
+            print("ERROR: --reset-row {}: {}".format(key, exc), file=sys.stderr)
+            return EXIT_USAGE
+        write_inventory(df, ctx.inventory_path)
     rows_to_run, skipped_examples = [], []
     for idx, series in df.iterrows():
         if is_blank_row(series):

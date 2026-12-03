@@ -526,3 +526,96 @@ def test_invalid_composition_fails_the_row_without_writing_uspex_input(tmp_path,
     assert "is invalid" in result.stdout
     assert inv.iloc[1]["status"] == "USPEX(Submitted)"
     assert len(env.sbatch_calls()) == 1
+
+
+FLAKY_INSTANTIATE = r"""#!/bin/bash
+# fails while the marker file exists, then behaves like the real script
+if [[ -f "$(dirname "${BASH_SOURCE[0]}")/FAIL_SETUP" ]]; then
+    echo "simulated setup failure" >&2
+    exit 1
+fi
+exec bash "$(dirname "${BASH_SOURCE[0]}")/real_instantiate_Step1.sh" "$@"
+"""
+
+
+def test_failed_crystal_setup_is_retried(tmp_path):
+    env = Env(tmp_path)
+    env.write_inventory([NEW_ROW])
+    assert env.run().returncode == 0
+    inputs = env.project / "CRYSTAL" / "inputs"
+    (inputs / "instantiate_Step1.sh").rename(inputs / "real_instantiate_Step1.sh")
+    (inputs / "instantiate_Step1.sh").write_text(FLAKY_INSTANTIATE)
+    (inputs / "FAIL_SETUP").write_text("")
+    row = row0(env)
+    uspex_dir = Path(row["USPEX_directory"])
+    env.dequeue(1001)
+    shutil.copytree(USPEX_RESULTS, uspex_dir / "results1")
+    (uspex_dir / "USPEX_IS_DONE").write_text("")
+
+    result = env.run()
+    assert result.returncode == propagate.EXIT_FAILED
+    assert "simulated setup failure" in result.stdout
+    assert row0(env)["status"] == "CRYSTAL(1_Stalled)"
+
+    result = env.run()  # still failing: still stalled, nothing submitted
+    assert result.returncode == propagate.EXIT_FAILED
+    assert row0(env)["status"] == "CRYSTAL(1_Stalled)" and len(env.sbatch_calls()) == 1
+
+    (inputs / "FAIL_SETUP").unlink()
+    result = env.run()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "setting it up again" in result.stdout
+    row = row0(env)
+    assert row["status"] == "CRYSTAL(1_Submitted)" and row["stalled_in_CRYSTAL"] == "False"
+    assert len(env.sbatch_calls()) == 2
+
+
+def test_missing_crystal_state_is_set_up_again(tmp_path):
+    env = Env(tmp_path)
+    calc, crystal_dir = advance_to_crystal_step1(env)
+    df = propagate.read_inventory(env.project / "inventory.csv")
+    for col in ("CRYSTAL_status_by_step", "CRYSTAL_current_step", "CRYSTAL_SLURM_job_ID"):
+        df.at[0, col] = ""
+    propagate.write_inventory(df, env.project / "inventory.csv")
+    result = env.run()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "no CRYSTAL state recorded" in result.stdout
+    assert row0(env)["status"] == "CRYSTAL(1_Submitted)"
+
+
+def test_reset_row_sets_crystal_up_afresh(tmp_path):
+    env = Env(tmp_path)
+    calc, crystal_dir = advance_to_crystal_step1(env)
+    out = crystal_dir / "Step1_SP" / "{}.out".format(calc)
+    out.write_text(" ERROR **** CHOLSK **** BASIS SET LINEARLY DEPENDENT\n")
+    assert env.run().returncode == propagate.EXIT_FAILED
+    assert row0(env)["status"] == "CRYSTAL(1_Error)"
+    assert env.run().returncode == propagate.EXIT_FAILED  # stays failed without a reset
+
+    compound_id = row0(env)["compound_ID"]
+    assert env.run("--reset-row", "nosuch").returncode == propagate.EXIT_USAGE
+    result = env.run("--reset-row", compound_id)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "CRYSTAL state cleared" in result.stdout
+    row = row0(env)
+    assert row["status"] == "CRYSTAL(1_Submitted)"
+    assert json.loads(row["CRYSTAL_status_by_step"]) == {"1": "Submitted", "2": "Not_Started"}
+    assert not out.exists()
+    kept = list(crystal_dir.parent.glob(crystal_dir.name + ".before-reset-*"))
+    assert len(kept) == 1 and (kept[0] / "Step1_SP" / "{}.out".format(calc)).exists()
+
+
+def test_reset_row_refuses_while_the_job_is_queued(tmp_path):
+    env = Env(tmp_path)
+    env.write_inventory([NEW_ROW])
+    assert env.run().returncode == 0
+    row = row0(env)
+    env.dequeue(1001)
+    uspex_dir = Path(row["USPEX_directory"])
+    shutil.copytree(USPEX_RESULTS, uspex_dir / "results1")
+    (uspex_dir / "USPEX_IS_DONE").write_text("")
+    assert env.run().returncode == 0  # CRYSTAL job 1002 queued
+    result = env.run("--reset-row", row["compound_ID"])
+    assert result.returncode == propagate.EXIT_USAGE
+    assert "still queued" in result.stderr
+    assert row0(env)["status"] == "CRYSTAL(1_Submitted)"
