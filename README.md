@@ -1,6 +1,8 @@
 # SALSA
 
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.23045693.svg)](https://doi.org/10.5281/zenodo.23045693)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.23045692.svg)](https://doi.org/10.5281/zenodo.23045692)
+<!-- The badge shows the concept DOI, which always resolves to the latest version.
+     RELEASE: the v1.1.0 version DOI goes in "Citing SALSA" below and in CITATION.cff. -->
 
 SALSA (Substitution, Approximation, evoLutionary Search and Ab-initio) screens
 for new semiconductors in four stages:
@@ -21,12 +23,27 @@ with USPEX, VASP and CRYSTAL.
 Requires **Python 3.10, 3.11 or 3.12**. From the repository root:
 
 ```sh
-python3 -m venv .venv
+python3 --version                       # must be 3.10, 3.11 or 3.12
+python3 -m venv .venv                   # or python3.12 -m venv .venv, etc.
 source .venv/bin/activate
-pip install -r requirements-dev.txt     # runtime dependencies + pytest
-python -m pytest tests -q               # about 15 s
+pip install --only-binary=:all: -r requirements-dev.txt -c constraints.txt
+python -m pytest tests -q               # about 30 s
 printf 'demo\n1\ny\ny\nn\n' | python SALSA_WorkFlow_Manager.py
 ```
+
+Use `python3` (or `python3.12`, ...) to create the environment: some systems
+have no `python` command, or one that is an older Python. Inside the activated
+environment, `python` is the environment's Python.
+
+The install line is the reproducible install: it installs the runtime
+dependencies plus pytest at exactly the versions the tests passed with
+(`constraints.txt`, from `pip freeze` of the tested Python 3.12 environment,
+with the 3.10/3.11 versions of the few packages whose newest release dropped
+those Pythons), and only as prebuilt wheels. On an unsupported Python such as
+3.13 or 3.14 it therefore stops within seconds (`Cannot install numpy==1.26.4`,
+`ResolutionImpossible`) instead of compiling numpy for minutes.
+`pip install -r requirements-dev.txt` alone also works on 3.10-3.12 but lets
+the transitive packages float to their newest releases.
 
 The last line answers the manager's questions: project name `demo`, dataset 1
 (`semiconductors_genome_dataset`), run Stage 1 `y`, run Stage 2 `y`, run
@@ -64,7 +81,7 @@ to answer the questions interactively, and `--help` for the options.
 ├── propagate.py                # Stages 3-4 driver
 ├── setup_env.sh                # writes SALSA_DIR / VASP_PP_PATH to ~/.bashrc
 ├── setup_project.sh            # creates a project without running anything
-├── requirements.txt, requirements-dev.txt, pytest.ini
+├── requirements.txt, requirements-dev.txt, constraints.txt, pytest.ini
 └── CITATION.cff, CHANGELOG.md, LICENSE, banner.txt
 ```
 

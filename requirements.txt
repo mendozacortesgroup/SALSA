@@ -2,10 +2,12 @@
 #
 # Supported Python: 3.10, 3.11 and 3.12. A fresh `pip install -r requirements.txt`
 # was tested on each. matplotlib 3.10.0 and scipy 1.15.2 require Python >= 3.10;
-# numpy 1.26.4 publishes no wheels for Python 3.13 or later.
+# numpy 1.26.4 publishes no wheels for Python 3.13 or later, so add
+# --only-binary=:all: to make pip stop at once there instead of compiling numpy.
 #
 # Versions are those the workflow has been exercised with; relax at your own risk.
-# For the test suite, install requirements-dev.txt instead.
+# For the test suite, install requirements-dev.txt instead; constraints.txt pins
+# every transitive package as tested (see README.md).
 
 # Imported directly by the tracked source:
 numpy==1.26.4
@@ -14,18 +16,17 @@ matplotlib==3.10.0
 chemparse==0.3.2
 # ase is used only by the Stage 3-4 helper scripts.
 ase==3.25.0
+# instantiate_D12.py uses spglib to write CIFs given in a non-standard setting in the
+# setting CRYSTAL expects (without it those structures are written in P1).
+spglib==2.6.0
 
 # Transitive, pinned for reproducibility: ase declares scipy>=1.6.0 and would
 # otherwise resolve to whatever is current.
 scipy==1.15.2
 
-# Not needed: `zipfile` is part of the standard library, and `torch`, `spglib`,
-# `requests`, `openpyxl`, `ipython` and `mp-api` are imported nowhere in this
-# repository.
+# Not needed: `zipfile` is part of the standard library, and `torch`, `requests`,
+# `openpyxl`, `ipython` and `mp-api` are imported nowhere in this repository.
 
 # Stage 3 additionally requires an external USPEX installation and a local,
 # separately licensed set of VASP POTCAR files; Stage 4 requires CRYSTAL.
 # See README.md.
-# instantiate_D12.py uses spglib to write CIFs given in a non-standard setting in the
-# setting CRYSTAL expects (without it those structures are written in P1).
-spglib==2.6.0

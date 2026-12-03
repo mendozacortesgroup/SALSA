@@ -22,4 +22,5 @@ Projects/
 
 # Local environment
 .env
+.venv/
 .claude/

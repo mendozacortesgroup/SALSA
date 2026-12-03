@@ -12,7 +12,8 @@ abstract: >-
 type: software
 license: MIT
 version: 1.1.0
-doi: "10.5281/zenodo.23045693"  # RELEASE: replace with the v1.1.0 Zenodo DOI once reserved
+# Concept DOI: all versions of SALSA, resolves to the latest one.
+doi: "10.5281/zenodo.23045692"  # RELEASE: replace with the v1.1.0 Zenodo DOI once reserved
 date-released: "2026-12-03"
 authors:
   - family-names: Djokic
@@ -30,8 +31,15 @@ authors:
 repository-code: "https://github.com/mendozacortesgroup/SALSA"
 identifiers:
   - type: doi
+    value: "10.5281/zenodo.23045692"
+    description: "Zenodo concept DOI: all versions of SALSA (resolves to the latest)"
+  # RELEASE: add the v1.1.0 version DOI once Zenodo reserves it:
+  # - type: doi
+  #   value: "10.5281/zenodo.<v1.1.0 record>"
+  #   description: "Zenodo archive of this release (v1.1.0)"
+  - type: doi
     value: "10.5281/zenodo.23045693"
-    description: "Zenodo archive of this release"
+    description: "Zenodo archive of v1.0.0"
 preferred-citation:
   type: article
   title: >-
