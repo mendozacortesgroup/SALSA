@@ -369,7 +369,9 @@ def GenerateCandidateCompoundInventory(dataset_dir, project_dir, substitutions_p
                         sub_partner_absent_in_other_compound = False
                     for ion_2 in ion_list_2:
                         if sub_partner_absent_in_other_compound:
-                            corr_1_2 = substitution_dictionary["{} {}".format(ion_1, ion_2)]
+                            # A pair absent from the table has no recorded substitution (alpha = 0).
+                            # The 2016 table lists every pair; the Stage 1 table omits zeros.
+                            corr_1_2 = substitution_dictionary.get("{} {}".format(ion_1, ion_2), 0.0)
                             if corr_1_2 >= correlation_threshold:
                                 sub_partner_absent_in_other_compound = False
                     if sub_partner_absent_in_other_compound:
