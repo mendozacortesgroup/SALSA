@@ -1,0 +1,21 @@
+Test fixtures (copied read-only; keep them small)
+
+d12/<name>.cif
+    Optimized structures from the SALSA convex-hull study,
+    "Convex Hull/CRYSTALResults/ForFigShare/OPT2/OptCif/<name>_..._optimized.cif"
+    (renamed to the short prefix; "_sym" dropped).
+d12/<name>_deck_geometry.d12
+    The title, "CRYSTAL / 0 0 0" header and geometry block (space group,
+    cell parameters, atoms) of the CRYSTAL OPT input deck that produced the
+    CIF, "Convex Hull/CRYSTALResults/ForFigShare/OPT2/<name>_..._optimized.d12",
+    followed by END. Basis sets and OPTGEOM keywords removed. These decks ran;
+    the atom counts CRYSTAL printed for them ("ATOMS IN THE UNIT CELL") are
+    used in test_reference_decks_expand_like_crystal.
+
+uspex_results1/
+    Trimmed copy of a finished USPEX run (Ag4Br2S, 10 generations),
+    "Paper1/Workshop/SALSA/Projects/go/USPEX/Ag4Br2S_xta0x/results1":
+    BESTIndividuals unchanged; symmetrized_structures.cif reduced to the
+    FINDSYM entries STRUC-20, 21, 57, 207, 208, 209; gatheredPOSCARS reduced to
+    EA57 and EA208. The best individual is ID 208 (a keptBest copy of 57,
+    -19.781 eV, 202.302 A^3).

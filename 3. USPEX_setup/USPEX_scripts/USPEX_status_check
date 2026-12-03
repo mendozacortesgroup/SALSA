@@ -65,16 +65,16 @@ Max () {
 }
 
 TimeSinceModified () {
-	lastModificationSeconds=$(date -r $1 +%s)
+	lastModificationSeconds=$(date -r "$1" +%s)
 	currentSeconds=$(date +%s)
 	echo $((currentSeconds - lastModificationSeconds))
 }	
 
 
 CheckStatus () {
-	dir=$1
-	cd $dir
-	calcname=$(basename $(pwd))
+	dir="$1"
+	cd "$dir" || return 1
+	calcname=$(basename "$(pwd)")
 	
 	stage_number="$(grep -A 1 abinitioCode INPUT.txt | tail -n 1 | wc -w )"
 	population_size="$(grep populationSize INPUT.txt | tr -s ' ' | cut -d' ' -f 1)"
@@ -166,7 +166,7 @@ CheckStatus () {
 
 		# Current Stage Histogram
 		curstagekw="/bin/bash: synclient: command not found"
-		curstagelist=($(tac log | fgrep -m 1  -A 300 "$curstagekw" | tac | grep -oP "step\K.*" | cut -d" " -f1))
+		curstagelist=($(tac log | grep -F -m 1  -A 300 "$curstagekw" | tac | grep -oP "step\K.*" | cut -d" " -f1))
 		stages=($(seq 1 $stage_number))
 		stagehist=()
 		for n in ${stages[*]}; do
@@ -175,16 +175,16 @@ CheckStatus () {
 		done
 		#totalthisgen=$(grep -m 1 -A 300 "Structure 1 " log | grep "Structure " | wc -l)
 		genkw="Read Seeds ... "
-		if [ $(tac log | fgrep -c "$genkw") -eq 0 ]; then 
+		if [ $(tac log | grep -F -c "$genkw") -eq 0 ]; then 
 			totalthisgen=$population_size
 		else
-			totalthisgen=$( tac log | fgrep -m 1 -A 300 "$genkw" | grep "Structure " | wc -l)
+			totalthisgen=$( tac log | grep -F -m 1 -A 300 "$genkw" | grep "Structure " | wc -l)
 		fi
-		structsrun=($( tac log | fgrep -m 1 -B 100000 "$genkw" | tac | grep "^Individual : " | cut -d":" -f2 | cut -d" " -f2 | tr ' ' '\n' | sort -nu ))
+		structsrun=($( tac log | grep -F -m 1 -B 100000 "$genkw" | tac | grep "^Individual : " | cut -d":" -f2 | cut -d" " -f2 | tr ' ' '\n' | sort -nu ))
 		structsrun+=(0)
 		maxstructrun=$( Max "${structsrun[@]}")
-		#donethisgenextra=$(tac log | fgrep -m 1 -B 100000 "$genkw" | tac | grep "JobID=0.01" | wc -l )
-		#donethisgentotal=$(tac log | fgrep -m 1 -B 100000 "$genkw" | tac | grep "Relaxation is done." | wc -l )
+		#donethisgenextra=$(tac log | grep -F -m 1 -B 100000 "$genkw" | tac | grep "JobID=0.01" | wc -l )
+		#donethisgentotal=$(tac log | grep -F -m 1 -B 100000 "$genkw" | tac | grep "Relaxation is done." | wc -l )
 		#donethisgenreal=$(( $donethisgentotal - $donethisgenextra))
 		currunning=$(IFS=+; echo "$(( ${stagehist[*]} ))")	
 		curwaiting=$(($totalthisgen - $maxstructrun))
@@ -230,36 +230,47 @@ done
 succinctfmt="$succinctfmt%4.4s |\n"
 succincttitlefmt='| %-20.20s| %-18.18s| %-14.14s| %-13.13s|   %-38.38s |\n'
 horizontalline=" ------------------------------------------------------------------------------------------------------------------- "
-if [ ! -z $directory_depth ]; then
-	if [ ! -z $parent_directory ]; then
-		cd $parent_directory
+if [[ -n "${directory_depth:-}" ]]; then
+	if [[ -n "${parent_directory:-}" ]]; then
+		cd "$parent_directory" || exit 1
 	fi
 	homedir=$(pwd)
 	echo "$horizontalline" 
 	printf "$succincttitlefmt" "" "" "  Progress" "Generation" "    Current Generation by Stage"
 	printf "$succinctfmt" "Calculation Name" "Status" "% Done" "Remain" "This" "Streak" "0" $(seq 1 $stage_number) "Done"
 	echo "$horizontalline" 
-	for calculation_directory in $(find . -mindepth $directory_depth -maxdepth $directory_depth -type d ); do 
+	while IFS= read -r -d '' calculation_directory; do
 		statusoutput=($(CheckStatus "$calculation_directory"))
-		if  [[ ! ${statusoutput[1]} =~ ^($exclude_status)$ ]]; then
-			printf "$succinctfmt" ${statusoutput[@]}
+		if [[ -z "${exclude_status:-}" || ! ${statusoutput[1]} =~ ^($exclude_status)$ ]]; then
+			printf "$succinctfmt" "${statusoutput[@]}"
 		fi
-		cd $homedir
-	done
+		cd "$homedir" || exit 1
+	done < <(find . -mindepth "$directory_depth" -maxdepth "$directory_depth" -type d -print0 | sort -z)
 	echo "$horizontalline" 
 else
-	if [ "$1" == "" ]; then
+	shift $((OPTIND - 1))
+	if [[ -z "${1:-}" ]]; then
 		calculation_directory="."
 	else
 		calculation_directory="$1"
 	fi
+	if [[ ! -d "$calculation_directory" ]]; then
+		echo "ERROR: '$calculation_directory' is not a directory." >&2
+		exit 1
+	fi
 #	echo 3 numbers: "$(grep -A 1 abinitioCode INPUT.txt | tail -n 1 | wc -w )"  "$(grep populationSize INPUT.txt | tr -s ' ' | cut -d' ' -f 1)"  "$( grep stopCrit INPUT.txt | tr -s ' ' | cut -d' ' -f 1 )"
-	stage_number="$(grep -A 1 abinitioCode ${calculation_directory}/INPUT.txt | tail -n 1 | wc -w )"
+	if [[ -f "${calculation_directory}/INPUT.txt" ]]; then
+		stage_number="$(grep -A 1 abinitioCode "${calculation_directory}/INPUT.txt" | tail -n 1 | wc -w )"
+	fi
 #	population_size="$(grep populationSize INPUT.txt | tr -s ' ' | cut -d' ' -f 1)"
 #	streak_req="$( grep stopCrit INPUT.txt | tr -s ' ' | cut -d' ' -f 1 )"
 	statusoutput=($(CheckStatus "$calculation_directory"))
+	if [[ ${#statusoutput[@]} -lt 2 ]]; then
+		echo "ERROR: could not determine the status of '$calculation_directory'." >&2
+		exit 1
+	fi
 	echo "$horizontalline"
-	echo The status of the USPEX optimization in ${statusoutput[0]} is \"${statusoutput[1]}\"
+	echo The status of the USPEX optimization in "${statusoutput[0]}" is \"${statusoutput[1]}\"
 	if [[ ${statusoutput[1]} =~ ^(Running|Halted)$ ]]; then
 		echo This optimization is at most ${statusoutput[2]} complete and requires at least ${statusoutput[3]} more individual calculations.
 		echo This process could take unpredictably longer if USPEX finds a structure more fit than the current best.

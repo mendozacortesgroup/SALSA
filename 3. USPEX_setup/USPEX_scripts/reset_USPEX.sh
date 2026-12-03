@@ -37,18 +37,19 @@ while getopts ':h' flag; do
   esac
 done
 
-if [[ $1 == "" ]]; then
+shift $((OPTIND - 1))
+if [[ -z "${1:-}" ]]; then
 	USPEX_directory=.
 else
-	if [[ -d $1 ]]; then
-		USPEX_directory=$1
+	if [[ -d "$1" ]]; then
+		USPEX_directory="$1"
 	else
-		echo Directory $1 does not exist. Nothing to reset.
+		echo "Directory $1 does not exist. Nothing to reset." >&2
 		exit 1
 	fi
 fi
 
-cd $USPEX_directory
+cd "$USPEX_directory" || exit 1
 
 results_exist=FALSE
 for f in results*/*dividuals* ; do
@@ -68,7 +69,7 @@ for f in results*/*BEST* ; do
 done
 
 if [[ $results_exist == TRUE ]]; then
-	echo Results appear to exist in $(pwd). This script refuses to reset for fear of deleting something useful.
+	echo "Results appear to exist in $(pwd). This script refuses to reset for fear of deleting something useful." >&2
 	exit 2
 else
 	is_not_USPEX_directory=FALSE
@@ -79,21 +80,22 @@ else
 	fi
 	
 	if [[ $is_not_USPEX_directory == TRUE ]]; then
-		echo Cannot verify that $(pwd) is a USPEX directory. This script refuses to proceed for fear of deleting something useful.
+		echo "Cannot verify that $(pwd) is a USPEX directory. This script refuses to proceed for fear of deleting something useful." >&2
 		exit 3
 	else
 		if [[ -f reset_USPEX.sh ]]; then
 			chmod -w reset_USPEX.sh
 		fi
 		
-		mkdir PRESERVE
-		mv -f INPUT.txt PRESERVE/
-		mv -f USPEX_submission.slurm PRESERVE/
+		mkdir PRESERVE || exit 1
+		mv -f INPUT.txt PRESERVE/ || exit 1
+		if [[ -f USPEX_submission.slurm ]]; then
+			mv -f USPEX_submission.slurm PRESERVE/ || exit 1
+		fi
 		find . -mindepth 1 -maxdepth 1 -writable -type f -exec rm {} +
-		rm -r results*
-		rm -r Calc*
-		cp -f PRESERVE/* .
+		rm -rf results* Calc*
+		cp -f PRESERVE/* . || exit 1
 		rm -rf PRESERVE
-		echo Reset USPEX directory $(pwd) with reset_USPEX.sh script.
+		echo "Reset USPEX directory $(pwd) with reset_USPEX.sh script."
 	fi
 fi
