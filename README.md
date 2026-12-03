@@ -279,7 +279,8 @@ Software (this release):
 
 > M. Djokic, G. Martinez, A. Aduenko, J. L. Mendoza-Cortes,
 > *SALSA: Substitution Approximation evoLutionary Search and Ab-initio*,
-> version 1.0.0, Zenodo (2026). https://doi.org/10.5281/zenodo.23045693
+> version 1.1.0, Zenodo (2026). https://doi.org/10.5281/zenodo.23045693
+<!-- RELEASE: replace with the v1.1.0 Zenodo DOI once the new version is reserved -->
 
 Paper:
 
@@ -304,6 +305,7 @@ was adapted from.
 | Version | Contents |
 |---|---|
 | **v1.0.0** | SALSA as published in 2023: substitution, approximation, USPEX structure prediction, CRYSTAL setup (stages 1-4). |
+| **v1.1.0** | Bug fixes for stages 1-4: the restored stage 3-4 driver, correct CRYSTAL inputs, honest exit codes, one project layout, the 2016 substitution table, tests. |
 | **v2.0.0** | Adds stage 5, hybrid-DFT convex-hull phase stability analysis. |
 
 ## License

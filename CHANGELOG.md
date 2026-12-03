@@ -6,6 +6,74 @@ Ab-initio) will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-03
+
+Bug-fix release for stages 1-4. Every fix below has a test in `tests/`
+(`python -m pytest tests -q`), and a full stage 1 -> 2 run on the bundled data
+gives output byte-identical to v1.0.0. Stages 3-4 were tested against a fake
+SLURM scheduler and real USPEX output, not on a live cluster.
+
+### Fixed
+
+- `propagate.py` was truncated and did nothing, while the workflow manager
+  reported it as completed. The complete 2023 stage 3-4 driver is restored and
+  fixed: it uses the repository's folder layout and works with its
+  space-containing folder names; it reads the CRYSTAL status checker's output
+  correctly; it takes the best USPEX structure by structure ID (it used to read
+  the wrong column and write an empty CIF); state saved in `inventory.csv`
+  survives a reload; a missing POTCAR leaves the row stalled instead of being
+  overwritten; failures give a non-zero exit status; and the template's example
+  rows are never submitted by accident.
+- `instantiate_D12.py` wrote wrong CRYSTAL inputs for structures with
+  symmetry: symmetry-unique atoms were labelled with the wrong elements
+  (rocksalt AgBr came out as two Ag atoms), the cell came from a re-standardized
+  lattice, the basis section repeated one block per atom, and atoms carried the
+  bare atomic number instead of the basis set's number (247 for Ag with an ECP).
+  The geometry is now written in the setting CRYSTAL assumes for `0 0 0` with
+  the CIF's own cell. Checked against all 206 structures of the convex-hull
+  study: the same space group as the real deck for 206 of 206.
+- Stage 1 and stage 2 scripts exit with status 1 on a missing input instead of 0.
+- The workflow manager tracks each step, stops the steps that depend on a
+  failed one, prints a summary (OK / FAILED with reason / NOT RUN) and exits
+  non-zero after a failure (1), early end of input (2) or an interrupt (130).
+  It reports what `propagate.py` submitted instead of claiming success.
+- Partial overwrite no longer turns on cluster submission by itself; it asks,
+  defaulting to no.
+- End of input exits with a message instead of a traceback; `--help` prints usage.
+- `setup_project.sh` quotes its paths (the USPEX template copy failed on the
+  repository's own folder name but reported success), stops on errors, never
+  creates `/Projects` when `SALSA_DIR` is unset, and no longer needs the
+  missing `data/defaults.json` or `jq`.
+- One project layout: `setup_project.sh` and the manager create the same
+  folders, and new projects start with an empty inventory (v1.0.0 copied two
+  example rows into every project).
+- `setup_env.sh` keeps a symlinked `~/.bashrc` a symlink and quotes stored
+  paths, so `$`, backticks or quotes in the repository path are not expanded.
+- Stage 2 keeps the sign and exponent of substitution probabilities and treats
+  an ion pair missing from the table as alpha = 0 instead of failing.
+- Stage 3-4 shell scripts are executable, quote their paths and exit non-zero
+  on failure; `CRYSTAL_status_check.sh` recognizes `submission.slurm`.
+
+### Added
+
+- `original_datasets/semiconductors_genome_dataset/substitutions_textual_2016.txt`,
+  the 2016 substitution table that the 2023 study's stage 2 read. With it,
+  stage 2 reproduces the published 1153-row candidate inventory exactly; the
+  bundled stage 1 gives 996 rows. Stage 2 options `--substitutions` and
+  `--template` select the table and the inventory template.
+- `propagate.py --dry-run` (set everything up, submit nothing) and
+  `--allow-example-rows`; environment overrides `SALSA_POTCAR_DIR`,
+  `SALSA_SUBMIT_CMD` and `SALSA_QUEUE_CMD`.
+- `SALSA_WorkFlow_Manager.py --new-project NAME`.
+- `requirements-dev.txt` and a pytest suite.
+
+### Changed
+
+- Supported Python: 3.10-3.12. `spglib` added; `ipython` dropped; `chemparse`
+  pinned.
+- The README is rewritten around a quickstart, with input and output tables
+  checked against a run; the algorithm notes moved to `docs/stages_1_2.md`.
+
 ## [1.0.0] - 2026-09-29
 
 Archived on Zenodo: https://doi.org/10.5281/zenodo.23045693
