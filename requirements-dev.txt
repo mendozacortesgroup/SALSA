@@ -1,6 +1,7 @@
 # Runtime dependencies plus the test runner. Python 3.10-3.12.
-#   pip install -r requirements-dev.txt
+#   pip install --only-binary=:all: -r requirements-dev.txt -c constraints.txt
 #   python -m pytest tests -q
+# (constraints.txt pins every transitive package to the tested versions.)
 -r requirements.txt
 pytest>=8,<10
 # tests/test_instantiate_d12.py checks the generated CRYSTAL geometry against real decks

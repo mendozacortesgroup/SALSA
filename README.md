@@ -295,9 +295,33 @@ Edit the Slurm templates (`3. USPEX_setup/DefaultUSPEXinput/USPEX_submission.slu
 and `4. CRYSTAL_setup/DefaultCRYSTALinput/*/template_submission.slurm`) for
 your cluster's partitions, modules and limits before the first real run.
 
-**What is tested.** The test suite covers Stages 1-2, the manager, and the
-setup scripts. It does not run USPEX, VASP, CRYSTAL or Slurm: check a new
-cluster setup with `--dry-run` first, then with a single compound.
+**The CRYSTAL steps.** `propagate.py` runs one CRYSTAL step per folder named
+`Step<n>_<anything>` in the project's `CRYSTAL/inputs/`, in order of `<n>`,
+each set up by the matching `instantiate_Step<n>.sh`. The defaults define
+`Step1_SP` and `Step2_SP`, and in this release the two are the same
+calculation: the same single-point input (`template_d12.txt`, B3PW) on the same
+geometry (the best USPEX structure, `reference_geometry.cif`), with
+`instantiate_Step2.sh` a copy of `instantiate_Step1.sh`. This is the v1.0.0
+design, carried over unchanged, so Step 2 repeats Step 1. To make the second
+step do something else, edit the project's copy (`Projects/<name>/CRYSTAL/inputs/`,
+filled from the defaults the first time `propagate.py` runs) before its rows
+reach CRYSTAL:
+
+- change `Step2_SP/template_d12.txt` (functional, tolerances, or an
+  `OPTGEOM` optimization; rename the folder, e.g. `Step2_OPT`, if you like);
+- if Step 2 should start from Step 1's result rather than from the USPEX
+  structure, change `instantiate_Step2.sh` (and Step 1's job script, so it
+  keeps the output geometry) to build the Step 2 input from it;
+- to run Step 1 only, delete `Step2_SP/` and `instantiate_Step2.sh`.
+
+Rows already in CRYSTAL keep the steps they were set up with; use
+`--reset-row` to set them up again with the new inputs.
+
+**What is tested.** The test suite covers Stages 1-2, the manager, the setup
+scripts, and `propagate.py` against a fake Slurm with real USPEX and CRYSTAL
+output files. It does not run USPEX, VASP, CRYSTAL or Slurm: check a new
+cluster setup with `--dry-run` first, then with a single compound
+(`--rows <compound_ID>` or `--limit 1`).
 
 ### Pseudopotentials (Stage 3 only)
 
