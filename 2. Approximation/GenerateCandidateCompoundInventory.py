@@ -1,4 +1,16 @@
 #!/usr/bin/env python3
+"""Stage 2: interpolate candidate compounds between pairs of known compounds.
+
+Inputs (see README.md for formats):
+  <dataset>/known_compositions_and_properties.csv
+  <dataset>/Element_Charge_Dictionary.txt
+  <dataset>/property_space_selection_criteria.csv
+  <project>/substitution_result/substitutions_textual.txt  (or --substitutions)
+  <project>/template_inventory.csv  (or --template; only its header is used)
+Outputs in <project>/Approximation_result/:
+  candidate_compounds_upto_20_atom_generated_on_<date>.csv / .pickle
+  new_candidate_compound_inventory.csv
+"""
 
 import pandas as pd
 import chemparse
@@ -7,18 +19,39 @@ import re
 import itertools
 import collections
 import os
+import sys
 import argparse
 from fractions import Fraction
 from datetime import datetime as dt
-from IPython.display import display
 
-def GenerateCandidateCompoundInventory(dataset_dir, project_dir):
+REPO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEFAULT_TEMPLATE = os.path.join(REPO_DIR, "data", "template_inventory.csv")
+
+
+def compile_substitution_correlations(reference_path):
+    """Read an ``ion_A ion_B alpha_AB`` table into {"ion_A ion_B": alpha}.
+
+    The first line is a header. alpha is the last whitespace-separated field
+    and is parsed with float(), so signs and exponents are kept.
+    """
+    correlation_dictionary = {}
+    with open(reference_path, 'r') as file:
+        lines = file.readlines()
+    for line in lines[1:]:
+        fields = line.split()
+        if not fields:
+            continue
+        correlation_dictionary[' '.join(fields[:-1])] = float(fields[-1])
+    return correlation_dictionary
+
+
+def GenerateCandidateCompoundInventory(dataset_dir, project_dir, substitutions_path=None, template_path=None):
     """
     Generate candidate compound inventory for SALSA workflow
     """
 
-    # Use existing Approximation_result directory (created during project setup)
     approximation_result_dir = os.path.join(project_dir, "Approximation_result")
+    os.makedirs(approximation_result_dir, exist_ok=True)
 
     # From stackoverflow.com/a/2158532
     # Useful if you have iterables of different shapes and types (otherwise you can use np.concatenate)
@@ -308,17 +341,6 @@ def GenerateCandidateCompoundInventory(dataset_dir, project_dir):
 
         return df
 
-    def compile_substitution_correlations(reference_path):
-        with open(reference_path, 'r') as file:
-            lines = file.readlines()
-
-        correlation_dictionary = {}
-        for line in lines[1:]:
-            correlation = float(re.findall(r'\d+\.?\d*', line.split(" ")[-1])[0])
-            correlation_label = ' '.join(line.split(" ")[:-1])
-            correlation_dictionary[correlation_label] = correlation
-        return correlation_dictionary
-
     def filter_pairings_by_substitutability(pairs, df, substitution_dictionary, correlation_threshold = 1, verbose=True):
         n_pairings_allowed_by_sub_matrix = 0
         allowed_pairs = []
@@ -347,7 +369,9 @@ def GenerateCandidateCompoundInventory(dataset_dir, project_dir):
                         sub_partner_absent_in_other_compound = False
                     for ion_2 in ion_list_2:
                         if sub_partner_absent_in_other_compound:
-                            corr_1_2 = substitution_dictionary["{} {}".format(ion_1, ion_2)]
+                            # A pair absent from the table has no recorded substitution (alpha = 0).
+                            # The 2016 table lists every pair; the Stage 1 table omits zeros.
+                            corr_1_2 = substitution_dictionary.get("{} {}".format(ion_1, ion_2), 0.0)
                             if corr_1_2 >= correlation_threshold:
                                 sub_partner_absent_in_other_compound = False
                     if sub_partner_absent_in_other_compound:
@@ -594,10 +618,11 @@ def GenerateCandidateCompoundInventory(dataset_dir, project_dir):
     # Main processing starts here - using paths from arguments
     initial_compounds_path = os.path.join(dataset_dir, "known_compositions_and_properties.csv")
     frequent_charges_by_element_path = os.path.join(dataset_dir, "Element_Charge_Dictionary.txt")
-    substitution_correlations_path = os.path.join(project_dir, "substitution_result", "substitutions_textual.txt")
+    substitution_correlations_path = substitutions_path or os.path.join(project_dir, "substitution_result", "substitutions_textual.txt")
     property_space_parameters_path = os.path.join(dataset_dir, "property_space_selection_criteria.csv")
-    inventory_template_path = os.path.join(project_dir, "template_inventory.csv")
+    inventory_template_path = template_path or os.path.join(project_dir, "template_inventory.csv")
     hpcc_inventory_output_path = os.path.join(approximation_result_dir, "new_candidate_compound_inventory.csv")
+    print("Substitution table: {}".format(substitution_correlations_path))
 
     #Import names and properties of known (initial) compounds
     initial_compounds_df = pd.read_csv(initial_compounds_path)
@@ -655,9 +680,36 @@ def main():
     parser.add_argument('--dataset', required=True, help="Path to dataset directory")
     parser.add_argument('--output', required=True, help="Path to project directory for outputs")
 
+    parser.add_argument('--substitutions', default=None,
+                        help="ion_A ion_B alpha_AB table to use instead of "
+                             "<output>/substitution_result/substitutions_textual.txt")
+    parser.add_argument('--template', default=None,
+                        help="Inventory whose header defines the output columns "
+                             "(default: <output>/template_inventory.csv, else data/template_inventory.csv)")
+
     args = parser.parse_args()
 
-    GenerateCandidateCompoundInventory(args.dataset, args.output)
+    template = args.template
+    if template is None:
+        template = os.path.join(args.output, "template_inventory.csv")
+        if not os.path.isfile(template):
+            template = DEFAULT_TEMPLATE
+    substitutions = args.substitutions or os.path.join(args.output, "substitution_result", "substitutions_textual.txt")
+
+    required = [os.path.join(args.dataset, "known_compositions_and_properties.csv"),
+                os.path.join(args.dataset, "Element_Charge_Dictionary.txt"),
+                os.path.join(args.dataset, "property_space_selection_criteria.csv"),
+                substitutions, template]
+    missing = [path for path in required if not os.path.isfile(path)]
+    if missing:
+        for path in missing:
+            print("Error: required input not found: {}".format(path), file=sys.stderr)
+        if substitutions in missing and args.substitutions is None:
+            print("Run Stage 1 first, or pass --substitutions.", file=sys.stderr)
+        return 1
+
+    GenerateCandidateCompoundInventory(args.dataset, args.output, substitutions, template)
+    return 0
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

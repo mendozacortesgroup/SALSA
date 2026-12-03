@@ -315,24 +315,16 @@ def write_substitutions_textual(fractional_matches, mean_fraction, observed_ions
 
 
 def main():
-    """Main function to generate substitutions_textual.txt"""
+    """Generate substitutions_textual.txt. Returns a process exit status."""
     parser = argparse.ArgumentParser(description="Generate substitution matrix from ICSD data")
     parser.add_argument('--dataset', required=True, help="Path to dataset directory")
     parser.add_argument('--output', required=True, help="Path to project directory for outputs")
 
     args = parser.parse_args()
 
-    # Get SALSA_DIR environment variable
-    salsa_dir = os.getenv("SALSA_DIR")
-    if not salsa_dir:
-        print("Error: SALSA_DIR environment variable not set")
-        return
-
-    # Set up paths using universal data directory
     dataset_dir = args.dataset
     project_dir = args.output
 
-    # Use existing substitution_result directory (created during project setup)
     substitution_result_dir = os.path.join(project_dir, "substitution_result")
 
     # Input files from dataset directory
@@ -343,13 +335,15 @@ def main():
     output_file = os.path.join(substitution_result_dir, "substitutions_textual.txt")
 
     # Check if input files exist
-    if not os.path.exists(element_charge_dict_file):
-        print(f"Error: Element charge dictionary not found at {element_charge_dict_file}")
-        return
+    if not os.path.isfile(element_charge_dict_file):
+        print(f"Error: Element charge dictionary not found at {element_charge_dict_file}", file=sys.stderr)
+        return 1
 
-    if not os.path.exists(icsd_file):
-        print(f"Error: ICSD compositions file not found at {icsd_file}")
-        return
+    if not os.path.isfile(icsd_file):
+        print(f"Error: ICSD compositions file not found at {icsd_file}", file=sys.stderr)
+        return 1
+
+    os.makedirs(substitution_result_dir, exist_ok=True)
 
     print(f"Starting substitution matrix generation at {datetime.now()}")
 
@@ -372,7 +366,8 @@ def main():
 
     print(f"\nCompleted at {datetime.now()}")
     print(f"Output written to: {output_file}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
