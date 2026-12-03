@@ -1,0 +1,29 @@
+data_Ag2Br4_sym_CRYSTAL_OPT_symm_PBE-D3_POB-TZVP-REV2_opt_B3LYP-D3-D3_optimized
+_symmetry_space_group_name_H-M   P-1
+_cell_length_a   3.79065131
+_cell_length_b   6.00608576
+_cell_length_c   7.13830019
+_cell_angle_alpha   90.15305513
+_cell_angle_beta   90.02678080
+_cell_angle_gamma   108.38513174
+_symmetry_Int_Tables_number   2
+_chemical_formula_structural   AgBr2
+_chemical_formula_sum   'Ag2 Br4'
+_cell_volume   154.22158107
+_cell_formula_units_Z   2
+loop_
+ _symmetry_equiv_pos_site_id
+ _symmetry_equiv_pos_as_xyz
+  1  'x, y, z'
+  2  '-x, -y, -z'
+loop_
+ _atom_site_type_symbol
+ _atom_site_label
+ _atom_site_symmetry_multiplicity
+ _atom_site_fract_x
+ _atom_site_fract_y
+ _atom_site_fract_z
+ _atom_site_occupancy
+  Ag  Ag0  2  0.25701173  0.50992770  0.25103381  1
+  Br  Br1  2  0.10762739  0.21896432  0.88208245  1
+  Br  Br2  2  0.37858821  0.76096984  0.62696966  1
