@@ -53,6 +53,42 @@ SLURM scheduler and real USPEX output, not on a live cluster.
   an ion pair missing from the table as alpha = 0 instead of failing.
 - Stage 3-4 shell scripts are executable, quote their paths and exit non-zero
   on failure; `CRYSTAL_status_check.sh` recognizes `submission.slurm`.
+- A project name of `..` made "full overwrite" delete the whole SALSA checkout
+  (`.` deleted every project). Project names are now validated everywhere they
+  enter (manager prompt, `--new-project`, `setup_project.sh`,
+  `propagate.py -d`): one folder name of letters, digits, `_ - . +`, never `.`
+  or `..`. Full overwrite deletes only a real directory directly inside
+  `Projects/`, after resolving symbolic links.
+- `CRYSTAL_status_check.sh` counted a run as DONE only if its output contained
+  "TOTAL CPU TIME", which some CRYSTAL23 runs never print; such finished runs
+  were reported as Running and then Stalled. The final
+  "EEEEEEEEEE TERMINATION" line now also means DONE, and
+  "ERROR **** ... ****" or "SCF ENDED - TOO MANY CYCLES" means Error (a failed
+  step in `propagate.py`). Checked on all 606 SP/OPT2/FREQ outputs of the
+  convex-hull study.
+- One malformed inventory row (e.g. `composition_dictionary=Ag4Br2S`) no
+  longer aborts the whole `propagate.py` run: the row is marked
+  "Stalled because inventory row unreadable" and the others are processed.
+- Composition counts must be positive integers (`Ag:1.0` and `Ag:one` were
+  written into the USPEX input as given); otherwise the row is marked
+  "Stalled because composition invalid".
+- A failed CRYSTAL setup was never retried (the row stayed Stalled, later
+  "Nonexistant"); a step without its input deck or job script is now set up
+  again on the next run, and missing CRYSTAL state is rebuilt from the best
+  USPEX structure.
+- Re-running Stage 2 replaced `inventory.csv` and lost the job state of rows
+  already started. Their state is now carried over by `compound_name`, started
+  rows that are no longer candidates are kept, and every previous inventory is
+  saved in `inventory_backups/` (there used to be a single
+  `inventory_backup.csv`, overwritten each time).
+- `setup_env.sh` deleted the rest of `~/.bashrc` after a start marker without
+  an end marker, and added a second block when a marker had trailing spaces.
+  It now replaces the block only when the markers pair up (otherwise it changes
+  nothing and says why), matches markers ignoring surrounding whitespace, and
+  saves the previous file as `<rc>.salsa-backup-<date>-<time>`.
+- `extract_CRYSTAL_bandgap.py` parsed the command line at import time, so its
+  functions could not be imported.
+- `banner.txt` said version 1.0.0.
 
 ### Added
 
@@ -65,12 +101,32 @@ SLURM scheduler and real USPEX output, not on a live cluster.
   `--allow-example-rows`; environment overrides `SALSA_POTCAR_DIR`,
   `SALSA_SUBMIT_CMD` and `SALSA_QUEUE_CMD`.
 - `SALSA_WorkFlow_Manager.py --new-project NAME`.
-- `requirements-dev.txt` and a pytest suite.
+- `propagate.py --limit N` (at most N new USPEX searches per run, default 20;
+  a 1153-row inventory used to submit 1153 USPEX daemons at once),
+  `--rows ID,...` and `--champions-only` to process chosen rows, and
+  `--reset-row ID` to set a row's CRYSTAL steps up again (its old CRYSTAL
+  folder is renamed, not deleted). The manager passes `--limit 20` and asks
+  how many to start when more candidates are waiting.
+- Stage 2 `--verbose` lists the compound pairs the substitution table rules out.
+- `requirements-dev.txt`, `constraints.txt` (the exact tested versions of every
+  package) and a pytest suite with `pytest.ini`.
 
 ### Changed
 
 - Supported Python: 3.10-3.12. `spglib` added; `ipython` dropped; `chemparse`
-  pinned.
+  pinned. The documented install, `pip install --only-binary=:all: -r
+  requirements-dev.txt -c constraints.txt`, reproduces the tested versions and
+  fails within seconds on unsupported Pythons instead of compiling numpy.
+- Less routine output: `propagate.py` reports missing POTCARs once (a dry run
+  of a 1153-row project printed 3463 lines, now 11) and groups identical
+  problems in its summary; `setup_project.sh` no longer prints the ~100-line
+  banner (it stays in the project log); Stage 2 no longer lists ~90 ruled-out
+  pairs by default; pytest hides deprecation warnings raised inside
+  third-party packages.
+- The README badge and `CITATION.cff` point at the Zenodo concept DOI
+  10.5281/zenodo.23045692, which always resolves to the latest version.
+- The README documents that the default CRYSTAL `Step2_SP` repeats the
+  `Step1_SP` single point (as in v1.0.0) and how to change it.
 - The README is rewritten around a quickstart, with input and output tables
   checked against a run; the algorithm notes moved to `docs/stages_1_2.md`.
 
