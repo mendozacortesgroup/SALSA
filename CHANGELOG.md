@@ -89,6 +89,12 @@ SLURM scheduler and real USPEX output, not on a live cluster.
 - `extract_CRYSTAL_bandgap.py` parsed the command line at import time, so its
   functions could not be imported.
 - `banner.txt` said version 1.0.0.
+- The USPEX/VASP job template loaded `intel/2020b` from a software stack that
+  no longer exists on MSU ICER HPCC, so VASP jobs stopped before VASP started.
+  It now loads the current VASP module (tested in 2026) in a commented
+  site-specific block that other clusters should edit, and `INPUT.txt` runs
+  `vasp_std`, since that module has no plain `vasp` binary. The CRYSTAL
+  templates' `ml -* CRYSTAL/17` still loads CRYSTAL17 there and is unchanged.
 
 ### Added
 

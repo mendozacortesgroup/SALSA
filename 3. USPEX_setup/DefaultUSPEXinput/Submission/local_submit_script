@@ -1,14 +1,27 @@
 #!/bin/bash --login
+# Slurm template for one USPEX/VASP structure relaxation.
+# The module lines below were tested on MSU ICER HPCC (2026). On another
+# cluster, change the "site-specific" block, and the -A (account) and
+# -p (partition) lines, to match your system.
 #SBATCH -o out
 #SBATCH -J JOB_NAME
 #SBATCH -t 4:00:00
 #SBATCH -N 1
+# Set your own Slurm account here.
 #SBATCH -A general
 #SBATCH -n 8
+# Set your own Slurm partition here.
 #SBATCH -p mendoza_q
 
-ml -* intel/2020b VASP/6.2.1
-module load gnu-openmpi
+# --- site-specific (tested on MSU ICER HPCC, 2026) ---
+# This VASP module loads its own compiler and MPI. It provides vasp_std,
+# vasp_gam and vasp_ncl, with no plain "vasp"; the binary that runs is set
+# by commandExecutable in INPUT.txt ("srun vasp_std").
+module purge
+module load VASP/6.2.1-nvofbf-2023.07-OpenMP
+# The module is an MPI+OpenMP build: run one OpenMP thread per MPI rank.
+export OMP_NUM_THREADS=1
+# --- end site-specific ---
 
 COMMAND_EXECUTABLE
  

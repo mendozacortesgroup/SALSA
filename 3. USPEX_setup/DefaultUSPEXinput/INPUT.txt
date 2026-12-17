@@ -52,7 +52,7 @@ NUM_SPECIES
 % Kresolend
 
 % commandExecutable
-srun vasp
+srun vasp_std
 % EndExecutable
 
 1      : whichCluster (0: no-job-script, 1: local submiission, 2: remote submission)
