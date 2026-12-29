@@ -1,8 +1,7 @@
 # SALSA
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.23045692.svg)](https://doi.org/10.5281/zenodo.23045692)
-<!-- The badge shows the concept DOI, which always resolves to the latest version.
-     RELEASE: the v1.1.0 version DOI goes in "Citing SALSA" below and in CITATION.cff. -->
+<!-- The badge shows the concept DOI, which always resolves to the latest version. -->
 
 SALSA (Substitution, Approximation, evoLutionary Search and Ab-initio) screens
 for new semiconductors in four stages:
@@ -351,8 +350,8 @@ Software (this release):
 
 > M. Djokic, G. Martinez, A. Aduenko, J. L. Mendoza-Cortes,
 > *SALSA: Substitution Approximation evoLutionary Search and Ab-initio*,
-> version 1.1.0, Zenodo (2026). https://doi.org/10.5281/zenodo.23045693
-<!-- RELEASE: replace with the v1.1.0 Zenodo DOI once the new version is reserved -->
+> version 1.1.0 (2026). https://github.com/mendozacortesgroup/SALSA/releases/tag/v1.1.0
+> (archived versions on Zenodo: https://doi.org/10.5281/zenodo.23045692)
 
 Paper:
 
